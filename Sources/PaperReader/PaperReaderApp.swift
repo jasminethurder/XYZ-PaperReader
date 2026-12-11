@@ -172,6 +172,8 @@ struct AppCommands: Commands {
             Button("在 Finder 中显示") { if let p = target { model.revealInFinder(p.id) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(target == nil)
+            Divider()
+            Menu("检索会议和期刊") { VenueSearchMenuItems().environment(model) }
         }
     }
 }

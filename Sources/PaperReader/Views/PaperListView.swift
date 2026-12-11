@@ -473,6 +473,9 @@ struct PaperContextMenu: View {
                 if p.publication?.manual == true { Button("恢复自动识别") { model.restoreVenue(p.id) } }
             }
             if single?.venue != nil || ids.count > 1 { Button("按预印本显示") { for id in ids { model.setVenue(id, nil) } } }
+            Divider()
+            // 不看选中了哪几篇：整个文献库
+            Section("整个文献库") { VenueSearchMenuItems() }
         }
         Menu("移到文件夹") { MoveToFolderItems(ids: ids) }
         if ids.count > 1 { Button("自动归类所选的 \(ids.count) 篇…") { model.organize = OrganizeRequest(paperIds: ids.sorted()) } }

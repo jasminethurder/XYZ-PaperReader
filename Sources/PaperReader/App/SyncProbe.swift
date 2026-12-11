@@ -41,7 +41,8 @@ enum SyncProbe {
         }
         var s = AppSettings()
         s.libraryPath = library
-        s.syncEnabled = true
+        // v1 是会议和期刊检索的检查，不开同步
+        s.syncEnabled = env["PR_SYNC_PROBE"] != "v1"
         s.syncFolder = folder
         s.autoTranslate = false
         s.autoSummarize = false
@@ -68,6 +69,7 @@ enum SyncProbe {
             case "b1": await b1()
             case "a2": await a2()
             case "b2": await b2()
+            case "v1": await v1()
             default: check("认识这个角色", false, r)
             }
             log(failures == 0 ? "DONE 全部通过" : "DONE 有 \(failures) 条没通过")

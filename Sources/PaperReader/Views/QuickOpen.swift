@@ -306,6 +306,11 @@ final class QuickOpenState {
         add("folder-new", "folder.badge.plus", "新建文件夹…") { openMain(); model.folderDraft = FolderDraft() }
         let unfiled = model.unfiledIds
         if !unfiled.isEmpty { add("organize", "wand.and.stars", "自动归类未归类的论文…", also: "\(unfiled.count) 篇，按标题和摘要建议文件夹") { openMain(); model.organize = OrganizeRequest(paperIds: unfiled) } }
+        if model.venueSweep == nil {
+            let fresh = model.venueSearchTargets(.unsearched).count
+            if fresh > 0 { add("venue-sweep", "checkmark.seal", "检索会议和期刊：还没检索过的 \(fresh) 篇", also: "OpenAlex、Crossref、OpenReview 都查一遍") { openMain(); model.searchVenues(.unsearched) } }
+            add("venue-sweep-all", "checkmark.seal", "检索会议和期刊：重新检索全部", also: "\(model.venueSearchTargets(.all).count) 篇公开论文") { openMain(); model.searchVenues(.all) }
+        }
         for (i, t) in HomeTab.allCases.enumerated() { add("home-" + t.rawValue, t.symbol, "首页：\(t.label)", "⌥⌘\(i + 1)", also: t.about) { openMain(); model.goHome(t) } }
         if let t = model.radar.topics.first { add("radar", "dot.radiowaves.left.and.right", "领域追踪", also: "搜索近期精选") { openMain(); model.sidebar = .topic(t.id) } }
         for t in PDFTheme.allCases where t != model.settings.pdfTheme {

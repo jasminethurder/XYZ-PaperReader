@@ -112,6 +112,9 @@ public struct Publication: Codable, Hashable, Sendable {
     public var citations: Int?
     /// 上次联网查询的时间
     public var checkedAt: Date?
+    /// 上次把所有来源（OpenAlex、Crossref、OpenReview）都查到的时间；nil = 还没有完整检索过。
+    /// 自动的定期查询只问 OpenAlex，不算
+    public var searchedAt: Date?
     /// 本地识别规则的版本；规则更新后会重新识别一次
     public var rules: Int = 0
     /// 手动改过：自动识别和联网查询都不再改动 venue
@@ -119,7 +122,7 @@ public struct Publication: Codable, Hashable, Sendable {
 
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case venue, others, citations, checkedAt, rules, manual }
+    enum CodingKeys: String, CodingKey { case venue, others, citations, checkedAt, searchedAt, rules, manual }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -127,6 +130,7 @@ public struct Publication: Codable, Hashable, Sendable {
         others = (try? c.decode([Venue].self, forKey: .others)) ?? []
         citations = try? c.decode(Int.self, forKey: .citations)
         checkedAt = try? c.decode(Date.self, forKey: .checkedAt)
+        searchedAt = try? c.decode(Date.self, forKey: .searchedAt)
         rules = (try? c.decode(Int.self, forKey: .rules)) ?? 0
         manual = (try? c.decode(Bool.self, forKey: .manual)) ?? false
     }
@@ -206,8 +210,32 @@ extension Paper {
         return now.timeIntervalSince(last) > (publication?.venue == nil && young ? 14 : 60) * 86400
     }
 
+    /// 一键检索管不管这一篇：只管公开的论文（arXiv 论文，或者带 arXiv 编号 / DOI 的本地论文）。
+    /// 没有编号的本地论文可能还没公开，标题不能不问就发出去；网页没有出处
+    public var isPublicForVenueSearch: Bool { origin != .web && (arxivId != nil || doi != nil) }
+
+    /// 一键检索的这个范围里有没有这一篇
+    public func isInVenueSearch(_ scope: VenueSearchScope) -> Bool {
+        guard isPublicForVenueSearch else { return false }
+        switch scope {
+        // 手动填过出处（或者手动标成预印本）的，不算“还没检索”
+        case .unsearched: return publication?.searchedAt == nil && publication?.manual != true
+        case .unpublished: return venue == nil && publication?.manual != true
+        case .all: return true
+        }
+    }
+
     /// 从第一次提交到现在够久了，还没有出处时值得再按标题查一次
     public func isOldEnoughForTitleLookup(now: Date = Date()) -> Bool { now.timeIntervalSince(published ?? addedAt) > 120 * 86400 }
+}
+
+/// 一键检索的范围
+public enum VenueSearchScope: String, Sendable, CaseIterable {
+    /// 还没有完整检索过的
+    case unsearched
+    /// 还没有出处的（检索过也再查一次：录用结果可能是后来才出的）
+    case unpublished
+    case all
 }
 
 extension Venue.Source {

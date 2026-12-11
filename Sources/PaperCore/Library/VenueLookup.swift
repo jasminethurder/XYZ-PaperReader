@@ -29,6 +29,8 @@ public enum VenueLookup {
         public var citations: Int?
         /// 至少有一个来源正常返回；全部失败时不记“已查询”，下次再试
         public var answered = false
+        /// 这一轮该查的来源都正常返回了（`run` 填写）。完整检索时据此记“已检索”：有来源没查到就下次再查
+        public var complete = false
 
         mutating func add(_ o: Found) {
             for v in o.venues {
@@ -302,17 +304,41 @@ public enum VenueLookup {
     /// 返回没能查询的来源和原因
     public static func run(_ queries: [Query], crossref wanted: @Sendable (Query, Found) -> Bool, openReview manual: Bool = false,
                            each: @Sendable (Query, Found) async -> Void) async -> [String] {
+        await run(queries, crossref: wanted, thorough: manual, openReviewIf: { _, _ in manual }, each: each)
+    }
+
+    /// - thorough: Crossref 按 DOI 查到之后还按标题再查一遍
+    /// - openReviewIf: 这一篇要不要查 OpenReview（参数：查询、前两个来源已有的结果）
+    public static func run(_ queries: [Query], crossref wanted: @Sendable (Query, Found) -> Bool, thorough: Bool,
+                           openReviewIf review: @Sendable (Query, Found) -> Bool,
+                           each: @Sendable (Query, Found) async -> Void) async -> [String] {
+        await run(queries, crossref: wanted, thorough: thorough, openReviewIf: review, sources: .live, each: each)
+    }
+
+    /// 三个来源各自怎么查；测试里换成假的
+    struct Sources: Sendable {
+        var openAlex: @Sendable ([Query]) async throws -> [String: Found]
+        var crossref: @Sendable (Query, String?, Bool) async throws -> Found
+        var openReview: @Sendable (Query) async throws -> Found
+        static let live = Sources(openAlex: { try await VenueLookup.openAlex($0) },
+                                  crossref: { try await VenueLookup.crossref($0, doi: $1, thorough: $2) },
+                                  openReview: { try await VenueLookup.openReview($0) })
+    }
+
+    static func run(_ queries: [Query], crossref wanted: @Sendable (Query, Found) -> Bool, thorough: Bool,
+                    openReviewIf review: @Sendable (Query, Found) -> Bool, sources: Sources,
+                    each: @Sendable (Query, Found) async -> Void) async -> [String] {
         var problems: [String] = []
         func note(_ e: Error) {
             let s = e.localizedDescription
             if !(e is CancellationError), !problems.contains(s) { problems.append(s) }
         }
-        var alexDown = false, crossrefDown = false
+        var alexDown = false, crossrefDown = false, reviewDown = false
         for start in stride(from: 0, to: queries.count, by: 40) {
             let batch = Array(queries[start..<min(start + 40, queries.count)])
             var base: [String: Found] = [:]
             if !alexDown, batch.contains(where: { $0.arxivId != nil }) {
-                do { base = try await openAlex(batch) } catch {
+                do { base = try await sources.openAlex(batch) } catch {
                     note(error)
                     alexDown = true
                 }
@@ -320,21 +346,34 @@ public enum VenueLookup {
             for q in batch {
                 if Task.isCancelled { return problems }
                 var f = q.arxivId.flatMap { base[$0.lowercased()] } ?? Found()
+                var complete = !(q.arxivId != nil && alexDown)
                 // OpenAlex 正常返回、只是没收录这一篇：也算查过
                 if q.arxivId != nil, !alexDown { f.answered = true }
                 if wanted(q, f) {
-                    if crossrefDown { f.answered = false } else {
-                        do { f.add(try await crossref(q, doi: f.venues.lazy.compactMap(\.doi).first, thorough: manual)) } catch {
+                    if crossrefDown {
+                        f.answered = false
+                        complete = false
+                    } else {
+                        do { f.add(try await sources.crossref(q, f.venues.lazy.compactMap(\.doi).first, thorough)) } catch {
                             note(error)
                             // 超时之类只影响这一篇；被拒绝访问就不再继续
                             if error is ArxivBlocked { crossrefDown = true }
                             f.answered = false
+                            complete = false
                         }
                     }
                 }
-                if manual {
-                    do { f.add(try await openReview(q)) } catch { note(error) }
+                if review(q, f) {
+                    if reviewDown { complete = false } else {
+                        do { f.add(try await sources.openReview(q)) } catch {
+                            note(error)
+                            if error is ArxivBlocked { reviewDown = true }
+                            complete = false
+                        }
+                    }
                 }
+                // 中途被停下的这一篇可能只查了一半
+                f.complete = complete && !Task.isCancelled
                 await each(q, f)
             }
         }

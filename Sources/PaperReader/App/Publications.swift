@@ -1,8 +1,20 @@
 import AppKit
 import PaperCore
 
+/// 一键检索的进度
+struct VenueSweep: Equatable {
+    var scope: VenueSearchScope
+    var total: Int
+    var done = 0
+    /// 这一轮新查到出处的篇数
+    var found = 0
+}
+
 /// 会议 / 期刊信息。先在本机从 arXiv 备注和论文首页识别，再按设置联网补全。
-/// 自动查询只针对 arXiv 论文；本地导入的论文可能还没公开，只有用户确认后才会把标题发出去
+/// - 新加的 arXiv 论文：把所有来源查一遍（OpenAlex、Crossref、OpenReview），记成“已检索”
+/// - 之后定期只问 OpenAlex（更新被引次数，顺便看有没有正式发表）
+/// - 一键检索：把还没检索过的（或者全部）公开论文完整查一遍
+/// 本地导入的论文可能还没公开，没有 arXiv 编号或 DOI 时，只有用户确认后才会把标题发出去
 extension AppModel {
     // MARK: 自动
 
@@ -18,13 +30,15 @@ extension AppModel {
         }
     }
 
-    /// 一篇新论文准备好之后
+    /// 一篇新论文准备好之后：所有来源都查一遍，之后不用再手动查
     func findVenue(_ pid: String) {
         Task { [weak self] in
             guard let self else { return }
             await self.detectVenues([pid])
-            guard self.settings.lookupVenues, self.paper(pid)?.wantsVenueLookup() == true else { return }
-            await self.lookUpVenues([pid], refreshNotes: false)
+            guard self.settings.lookupVenues, self.paper(pid)?.wantsVenueLookup() == true, !self.venueBusy.contains(pid) else { return }
+            self.venueBusy.insert(pid)
+            await self.searchThoroughly([pid], refreshNotes: false) { _ in }
+            self.venueBusy.remove(pid)
         }
     }
 
@@ -88,15 +102,103 @@ extension AppModel {
         await detectVenues(changed)
     }
 
-    private func apply(_ f: VenueLookup.Found, to pid: String, store: LibraryStore) {
+    /// - thorough: 这一轮是完整检索；该查的来源都答复了才记“已检索”
+    private func apply(_ f: VenueLookup.Found, to pid: String, store: LibraryStore, thorough: Bool = false) {
         guard store === self.store else { return }
         update(pid) { p in
             var pub = p.publication ?? Publication()
             pub.merge(f.venues)
             if let c = f.citations { pub.citations = c }
             if f.answered { pub.checkedAt = Date() }
+            if thorough, f.complete { pub.searchedAt = Date() }
             if p.publication != nil || pub != Publication() { p.publication = pub }
         }
+    }
+
+    // MARK: 完整检索
+
+    /// 把所有来源查一遍：OpenAlex 成批；OpenAlex 没有结果的再问 Crossref；还是没有的问 OpenReview。
+    /// 每查完一篇调用一次 `done`。返回没能查询的来源和原因
+    @discardableResult
+    private func searchThoroughly(_ ids: [String], refreshNotes: Bool, done: @escaping @MainActor (String) -> Void) async -> [String] {
+        let store = self.store
+        if refreshNotes {
+            let bases = ids.compactMap { paper($0)?.arxivId }
+            for start in stride(from: 0, to: bases.count, by: 50) {
+                guard let list = try? await ArxivClient.fetchMetadata(bases: Array(bases[start..<min(start + 50, bases.count)])) else { break }
+                guard store === self.store, !Task.isCancelled else { return [] }
+                await applyNotes(list)
+            }
+        }
+        let list = ids.compactMap { paper($0) }
+        return await VenueLookup.run(list.map { VenueLookup.Query($0) }, crossref: { _, f in f.venues.isEmpty }, thorough: false,
+                                     openReviewIf: { _, f in f.venues.isEmpty }) { [weak self] q, f in
+            await self?.apply(f, to: q.id, store: store, thorough: true)
+            await done(q.id)
+        }
+    }
+
+    /// 一键检索会检索哪些论文
+    func venueSearchTargets(_ scope: VenueSearchScope) -> [String] {
+        papers.filter { $0.isInVenueSearch(scope) }.map(\.id)
+    }
+
+    /// 一键检索：未检索的、还没有出处的，或者全部
+    func searchVenues(_ scope: VenueSearchScope) {
+        guard venueSweep == nil else {
+            toast("正在检索会议和期刊，等这一轮结束再开始")
+            return
+        }
+        let ids = venueSearchTargets(scope).filter { !venueBusy.contains($0) }
+        guard !ids.isEmpty else {
+            toast(scope == .unsearched ? "没有还没检索过的论文" : "没有可以检索的论文", symbol: "checkmark.seal")
+            return
+        }
+        let had = Set(ids.filter { paper($0)?.venue != nil })
+        let started = Date()
+        venueSweep = VenueSweep(scope: scope, total: ids.count)
+        venueBusy.formUnion(ids)
+        let store = self.store
+        venueSweepTask = Task { [weak self] in
+            guard let self else { return }
+            let problems = await self.searchThoroughly(ids, refreshNotes: true) { [weak self] id in
+                guard let self, store === self.store else { return }
+                self.venueBusy.remove(id)
+                self.venueSweep?.done += 1
+                if !had.contains(id), self.paper(id)?.venue != nil { self.venueSweep?.found += 1 }
+            }
+            guard store === self.store, let sweep = self.venueSweep else { return }
+            let stopped = Task.isCancelled
+            self.venueBusy.subtract(ids)
+            self.venueSweep = nil
+            self.venueSweepTask = nil
+            // 有来源没答复的那些没有记成“已检索”，下次还会查
+            let marked = ids.filter { (self.paper($0)?.publication?.searchedAt ?? .distantPast) >= started }.count
+            let named = ids.filter { self.paper($0)?.venue != nil }.count
+            var lines: [String] = []
+            if sweep.done > marked { lines.append("\(sweep.done - marked) 篇有来源没有答复，没有记成已检索，下次还会查。") }
+            lines += problems
+            let skipped = self.papers.filter { $0.origin == .local && !$0.isPublicForVenueSearch }.count
+            if skipped > 0 { lines.append("另有 \(skipped) 篇本地论文没有 arXiv 编号或 DOI，没有检索（可能还没公开）；需要时请逐篇右键查询。") }
+            let head = stopped ? "已停止：检索了 \(sweep.done) / \(sweep.total) 篇" : "检索了 \(sweep.done) 篇"
+            // 一篇都没查成：按出错显示
+            let failed = !problems.isEmpty && marked == 0 && !stopped
+            self.toast(failed ? "没能检索会议和期刊：来源暂时都连不上" : "\(head)，新查到 \(sweep.found) 篇的会议或期刊，共 \(named) 篇有出处",
+                       error: failed, symbol: failed ? nil : "checkmark.seal.fill", detail: lines.isEmpty ? nil : lines.joined(separator: "\n"))
+        }
+    }
+
+    /// 用户点“停止”：正在查的这一篇查完就停，已有的结果留着
+    func stopVenueSearch() {
+        venueSweepTask?.cancel()
+    }
+
+    /// 换了文献库：这一轮不再收尾，直接清掉
+    func resetVenueSearch() {
+        venueSweepTask?.cancel()
+        venueSweepTask = nil
+        venueSweep = nil
+        venueBusy = []
     }
 
     // MARK: 手动
@@ -129,7 +231,7 @@ extension AppModel {
             }
             await self.detectVenues([pid])
             guard store === self.store, let q = self.paper(pid).map({ VenueLookup.Query($0) }) else { return }
-            problems += await VenueLookup.run([q], crossref: { _, _ in true }, openReview: true) { [weak self] q, f in await self?.apply(f, to: q.id, store: store) }
+            problems += await VenueLookup.run([q], crossref: { _, _ in true }, openReview: true) { [weak self] q, f in await self?.apply(f, to: q.id, store: store, thorough: true) }
             guard store === self.store, let now = self.paper(pid) else { return }
             let blocked = problems.contains { $0.contains("OpenReview") }
             let page = VenueLookup.openReviewSearchPage(now.displayTitle)

@@ -388,3 +388,139 @@ struct VenueTests {
         #expect(VenueTable.suggest(" ").isEmpty)
     }
 }
+
+/// 记下每个来源被问了哪几篇
+private actor Asked {
+    var alex = 0, crossref: [String] = [], review: [String] = []
+    func askAlex() { alex += 1 }
+    func askCrossref(_ id: String) { crossref.append(id) }
+    func askReview(_ id: String) { review.append(id) }
+}
+
+private actor Results {
+    var all: [String: VenueLookup.Found] = [:]
+    func set(_ id: String, _ f: VenueLookup.Found) { all[id] = f }
+}
+
+@Suite("会议与期刊：一键检索")
+struct VenueSearchTests {
+    private func venue(_ short: String, _ source: Venue.Source) -> Venue { Venue(short: short, name: short, year: 2026, kind: .conference, source: source) }
+    private func q(_ id: String) -> VenueLookup.Query { VenueLookup.Query(id: id, arxivId: "2601.0000" + id, doi: nil, title: "A sufficiently long title " + id, authors: ["Ada Lovelace"]) }
+
+    /// 和应用里的完整检索一样：OpenAlex 没有结果才问 Crossref，还没有才问 OpenReview
+    private func search(_ ids: [String], _ sources: VenueLookup.Sources) async -> (found: [String: VenueLookup.Found], problems: [String]) {
+        let results = Results()
+        let problems = await VenueLookup.run(ids.map(q), crossref: { _, f in f.venues.isEmpty }, thorough: false,
+                                             openReviewIf: { _, f in f.venues.isEmpty }, sources: sources) { q, f in await results.set(q.id, f) }
+        return (await results.all, problems)
+    }
+
+    @Test("已检索的标记：旧数据里没有，写出去能读回来")
+    func coding() throws {
+        let old = try JSONDecoder().decode(Publication.self, from: Data(#"{"rules":1,"manual":false,"others":[]}"#.utf8))
+        #expect(old.searchedAt == nil)
+        var pub = Publication()
+        pub.searchedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let back = try JSONDecoder().decode(Publication.self, from: JSONEncoder().encode(pub))
+        #expect(back.searchedAt == pub.searchedAt && back == pub)
+    }
+
+    @Test("一键检索的范围：未检索的、还没有出处的、全部；没公开的本地论文和网页都不管")
+    func scopes() {
+        func paper(_ id: String, _ origin: PaperOrigin, arxiv: Bool = true, _ change: (inout Publication) -> Void = { _ in }) -> Paper {
+            var p = Paper(id: id, origin: origin, title: id)
+            if arxiv { p.arxivId = "2601.00001" }
+            var pub = Publication()
+            change(&pub)
+            if pub != Publication() { p.publication = pub }
+            return p
+        }
+        let now = Date()
+        let list = [
+            paper("new", .arxiv),
+            paper("auto-only", .arxiv) { $0.checkedAt = now },                                    // 只自动问过 OpenAlex
+            paper("searched-none", .arxiv) { $0.searchedAt = now },
+            paper("searched-found", .arxiv) { $0.searchedAt = now; $0.merge([self.venue("ICLR", .openReview)]) },
+            paper("stated", .arxiv) { $0.merge([self.venue("CVPR", .comment)]) },                 // 备注里写了出处，但还没联网检索过
+            paper("manual", .arxiv) { $0.setManually(self.venue("RSS", .manual)) },
+            paper("manual-preprint", .arxiv) { $0.setManually(nil) },
+            paper("local-public", .local) { _ in },
+            paper("local-private", .local, arxiv: false),
+            paper("web", .web, arxiv: false),
+        ]
+        func ids(_ s: VenueSearchScope) -> [String] { list.filter { $0.isInVenueSearch(s) }.map(\.id) }
+        #expect(ids(.unsearched) == ["new", "auto-only", "stated", "local-public"])
+        #expect(ids(.unpublished) == ["new", "auto-only", "searched-none", "local-public"])
+        #expect(ids(.all) == ["new", "auto-only", "searched-none", "searched-found", "stated", "manual", "manual-preprint", "local-public"])
+        var doi = Paper(id: "local-doi", origin: .local, title: "t")
+        doi.doi = "10.1000/x"
+        #expect(doi.isInVenueSearch(.unsearched))
+    }
+
+    @Test("完整检索：前一个来源有结果就不再问后面的；都答复了才算查全")
+    func complete() async {
+        let asked = Asked()
+        let iclr = venue("ICLR", .openReview), tro = venue("T-RO", .openAlex), icra = venue("ICRA", .crossref)
+        let sources = VenueLookup.Sources(
+            openAlex: { qs in await asked.askAlex(); return ["2601.00001": VenueLookup.Found(venues: [tro], citations: 7, answered: true)] },
+            crossref: { q, _, _ in await asked.askCrossref(q.id); return VenueLookup.Found(venues: q.id == "2" ? [icra] : [], answered: true) },
+            openReview: { q in await asked.askReview(q.id); return VenueLookup.Found(venues: q.id == "3" ? [iclr] : [], answered: true) })
+        let r = await search(["1", "2", "3", "4"], sources)
+        #expect(r.problems.isEmpty)
+        #expect(await asked.alex == 1)
+        #expect(await asked.crossref == ["2", "3", "4"])
+        #expect(await asked.review == ["3", "4"])
+        #expect(r.found["1"]?.venues == [tro] && r.found["2"]?.venues == [icra] && r.found["3"]?.venues == [iclr] && r.found["4"]?.venues == [])
+        #expect(r.found.values.allSatisfy { $0.complete && $0.answered })
+        #expect(r.found["1"]?.citations == 7)
+    }
+
+    @Test("OpenReview 要求人机验证：不再继续问它；需要它的那些不算查全，下次还会查")
+    func reviewBlocked() async {
+        let asked = Asked()
+        let tro = venue("T-RO", .openAlex)
+        let sources = VenueLookup.Sources(
+            openAlex: { _ in ["2601.00001": VenueLookup.Found(venues: [tro], answered: true)] },
+            crossref: { _, _, _ in VenueLookup.Found(answered: true) },
+            openReview: { q in await asked.askReview(q.id); throw ArxivBlocked(until: Date().addingTimeInterval(3600), site: "OpenReview") })
+        let r = await search(["1", "2", "3"], sources)
+        #expect(await asked.review == ["2"])
+        #expect(r.problems.count == 1)
+        #expect(r.found["1"]?.complete == true)                    // OpenAlex 已经有结果，本来就不用问 OpenReview
+        #expect(r.found["2"]?.complete == false && r.found["3"]?.complete == false)
+        #expect(r.found["2"]?.answered == true)                    // 别的来源答复了：自动复查的时间照常记
+    }
+
+    @Test("OpenAlex 或 Crossref 没答复：不算查全")
+    func othersDown() async {
+        let down = VenueLookup.Sources(
+            openAlex: { _ in throw ArxivBlocked(until: Date().addingTimeInterval(3600), site: "OpenAlex") },
+            crossref: { _, _, _ in VenueLookup.Found(answered: true) },
+            openReview: { _ in VenueLookup.Found(answered: true) })
+        let a = await search(["1"], down)
+        #expect(a.found["1"]?.complete == false && a.problems.count == 1)
+        let slow = VenueLookup.Sources(
+            openAlex: { _ in [:] },
+            crossref: { _, _, _ in throw URLError(.timedOut) },
+            openReview: { _ in VenueLookup.Found(answered: true) })
+        let b = await search(["1", "2"], slow)
+        #expect(b.found["1"]?.complete == false && b.found["2"]?.complete == false)
+        // OpenReview 答复了，所以“查过”照常记（至少一个来源正常返回）；只是不算查全
+        #expect(b.found["1"]?.answered == true)
+    }
+
+    @Test("单篇手动查询：三个来源都问")
+    func manualAsksAll() async {
+        let asked = Asked()
+        let tro = venue("T-RO", .openAlex)
+        let sources = VenueLookup.Sources(
+            openAlex: { _ in ["2601.00001": VenueLookup.Found(venues: [tro], answered: true)] },
+            crossref: { q, _, thorough in await asked.askCrossref(q.id + (thorough ? "+" : "")); return VenueLookup.Found(answered: true) },
+            openReview: { q in await asked.askReview(q.id); return VenueLookup.Found(answered: true) })
+        let results = Results()
+        _ = await VenueLookup.run([q("1")], crossref: { _, _ in true }, thorough: true, openReviewIf: { _, _ in true }, sources: sources) { q, f in await results.set(q.id, f) }
+        #expect(await asked.crossref == ["1+"])
+        #expect(await asked.review == ["1"])
+        #expect(await results.all["1"]?.complete == true)
+    }
+}

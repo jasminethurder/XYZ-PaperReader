@@ -73,6 +73,15 @@ struct VenueSection: View {
                     }
                 }
             }
+            if let d = paper.publication?.searchedAt {
+                Label("已检索 · \(d.relativeString)", systemImage: "checkmark.seal")
+                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    .help("OpenAlex、Crossref、OpenReview 都查过。一键检索默认跳过检索过的论文")
+            } else if paper.isInVenueSearch(.unsearched) {
+                Label("还没有检索过", systemImage: "seal")
+                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    .help("只自动问过 OpenAlex。点上面的刷新，或者用菜单里的“检索会议和期刊”把所有来源查一遍")
+            }
             // 网页论文的备注是站点名，不是 arXiv 备注
             if paper.origin != .web, let c = paper.comment { note("arXiv 备注", c) }
             if let j = paper.journalRef { note("期刊引用", j) }

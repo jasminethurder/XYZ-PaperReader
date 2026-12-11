@@ -188,10 +188,57 @@ final class SplitColumns {
 
 // MARK: - 提示
 
+/// 一键检索会议 / 期刊的进度，可以随时停下
+struct VenueSweepBar: View {
+    @Environment(AppModel.self) private var model
+    let sweep: VenueSweep
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ProgressView(value: Double(sweep.done), total: Double(max(sweep.total, 1)))
+                .progressViewStyle(.circular)
+                .controlSize(.small)
+            Text("正在检索会议和期刊 \(sweep.done) / \(sweep.total)" + (sweep.found > 0 ? " · 新查到 \(sweep.found) 篇" : ""))
+                .font(.system(size: 12.5)).monospacedDigit()
+            Button("停止") { model.stopVenueSearch() }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.separator.opacity(0.5), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+    }
+}
+
+/// 菜单里的一键检索：未检索的、还没有出处的、全部
+struct VenueSearchMenuItems: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let s = model.venueSweep {
+            Button("停止检索（\(s.done) / \(s.total)）") { model.stopVenueSearch() }
+        } else {
+            let fresh = model.venueSearchTargets(.unsearched).count, bare = model.venueSearchTargets(.unpublished).count, all = model.venueSearchTargets(.all).count
+            Button(fresh > 0 ? "检索还没检索过的（\(fresh) 篇）" : "检索还没检索过的（都检索过了）") { model.searchVenues(.unsearched) }
+                .disabled(fresh == 0)
+            Button("重新检索还没有出处的（\(bare) 篇）") { model.searchVenues(.unpublished) }
+                .disabled(bare == 0)
+            Button("重新检索全部（\(all) 篇）") { model.searchVenues(.all) }
+                .disabled(all == 0)
+        }
+    }
+}
+
 struct ToastStack: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         VStack(spacing: 8) {
+            if let s = model.venueSweep {
+                VenueSweepBar(sweep: s)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             ForEach(model.toasts) { t in
                 ToastView(toast: t)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -212,7 +259,7 @@ struct ToastView: View {
             Image(systemName: toast.symbol ?? (toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
                 .foregroundStyle(toast.symbol != nil ? Palette.accent : toast.isError ? .orange : .green)
             Text(toast.message).font(.system(size: 12.5)).lineLimit(3)
-            if toast.isError {
+            if toast.isError || toast.detail != nil {
                 Button("详情") { showDetail = true }
                     .buttonStyle(.borderless)
                     .controlSize(.small)
@@ -221,6 +268,8 @@ struct ToastView: View {
                     }
                     // 看详情时这条提示不消失（详情是单独的小窗，鼠标移进去会被当成离开了提示）
                     .onChange(of: showDetail) { _, open in model.setToastPinned(toast.id, open) }
+            }
+            if toast.isError {
                 Button { copyToPasteboard(toast.detail ?? toast.message); model.toast("已复制错误信息") } label: {
                     Image(systemName: "doc.on.doc")
                 }

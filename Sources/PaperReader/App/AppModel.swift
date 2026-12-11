@@ -300,6 +300,9 @@ final class AppModel {
     /// 正在手动填写出处的论文
     var venueEditing: String?
     @ObservationIgnored var venueTask: Task<Void, Never>?
+    /// 正在进行的一键检索（进度显示在窗口底部）
+    var venueSweep: VenueSweep?
+    @ObservationIgnored var venueSweepTask: Task<Void, Never>?
 
     /// 正在生成中的总结（流式）
     var liveSummary: [String: String] = [:]
@@ -412,6 +415,7 @@ final class AppModel {
     private func applySettings(old: AppSettings) {
         if settings.libraryPath != old.libraryPath {
             store = LibraryStore(root: settings.libraryURL)
+            resetVenueSearch()
             // 换文献库：先停掉同步，新的文献库读完再按它重新开始
             libraryLoaded = false
             sync.restart()
@@ -896,7 +900,7 @@ final class AppModel {
     // MARK: 提示
 
     func toast(_ message: String, error: Bool = false, symbol: String? = nil, detail: String? = nil, actionLabel: String? = nil, action: (() -> Void)? = nil) {
-        let seconds: TimeInterval = actionLabel != nil ? 9 : (error ? 10 : 3)
+        let seconds: TimeInterval = actionLabel != nil ? 9 : (error ? 10 : detail != nil ? 8 : 3)
         let t = Toast(message: message, isError: error, symbol: symbol, detail: detail, actionLabel: actionLabel, action: action,
                       deadline: Date().addingTimeInterval(seconds))
         withAnimation(.snappy) {

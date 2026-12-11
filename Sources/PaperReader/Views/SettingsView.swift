@@ -63,7 +63,30 @@ struct GeneralSettings: View {
             }
             Section("会议与期刊") {
                 Toggle("自动查询 arXiv 论文的发表信息和被引次数", isOn: $model.settings.lookupVenues)
-                Text("先在本机从 arXiv 备注和论文首页识别；再把 arXiv 编号发给 OpenAlex，仍没有结果的较早论文把标题和第一作者发给 Crossref。本地导入的论文不会自动查询。OpenReview 只在点“重新查询”时使用。CCF 等级按第七版目录（2026）标注，正会长文以外的 Findings、Workshop、短文不标。")
+                Text("先在本机从 arXiv 备注和论文首页识别。新加的 arXiv 论文会把所有来源查一遍：arXiv 编号发给 OpenAlex，没有结果时把标题和第一作者发给 Crossref 和 OpenReview；之后定期只问 OpenAlex，更新被引次数。没有 arXiv 编号或 DOI 的本地论文不会自动查询。CCF 等级按第七版目录（2026）标注，正会长文以外的 Findings、Workshop、短文不标。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                LabeledContent("一键检索") {
+                    if let s = model.venueSweep {
+                        HStack(spacing: 8) {
+                            ProgressView(value: Double(s.done), total: Double(max(s.total, 1))).frame(width: 90)
+                            Text("\(s.done) / \(s.total)").monospacedDigit().foregroundStyle(.secondary)
+                            Button("停止") { model.stopVenueSearch() }
+                        }
+                    } else {
+                        let fresh = model.venueSearchTargets(.unsearched).count, all = model.venueSearchTargets(.all).count
+                        HStack(spacing: 8) {
+                            Text(fresh > 0 ? "\(fresh) 篇还没检索过" : all > 0 ? "都检索过了" : "没有可以检索的论文").foregroundStyle(.secondary)
+                            Button("检索还没检索过的") { model.searchVenues(.unsearched) }.disabled(fresh == 0)
+                            Menu("更多") {
+                                Button("重新检索还没有出处的（\(model.venueSearchTargets(.unpublished).count) 篇）") { model.searchVenues(.unpublished) }
+                                Button("重新检索全部（\(all) 篇）") { model.searchVenues(.all) }
+                            }
+                            .fixedSize()
+                            .disabled(all == 0)
+                        }
+                    }
+                }
+                Text("所有来源都查一遍，查过的论文会记成“已检索”，下次默认跳过。一篇大约 3 秒，可以随时停下。论文被录用常在挂出 arXiv 之后，隔一阵可以对还没有出处的再检索一次。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("阅读") {

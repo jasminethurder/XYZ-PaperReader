@@ -439,6 +439,27 @@ struct SyncDeviceTests {
         #expect(!snap.keys.contains { $0.hasSuffix(".pdf") || $0.hasSuffix(".txt") && !$0.hasSuffix("说明.txt") })
     }
 
+    @Test("会议和期刊的“已检索”标记跟着发表信息一起同步")
+    func searchedMark() async throws {
+        let w = World()
+        let a = w.mac("A"), b = w.mac("B")
+        a.add("p1") { $0.arxivId = "2601.00001" }
+        try await w.settle([a, b], rounds: 1)
+        #expect(b.papers["p1"]?.isInVenueSearch(.unsearched) == true)
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        a.edit("p1") {
+            var pub = Publication()
+            pub.merge([Venue(short: "ICLR", name: "ICLR", year: 2026, kind: .conference, source: .openReview)])
+            pub.searchedAt = when
+            $0.publication = pub
+        }
+        try await w.settle([a, b], rounds: 2)
+        #expect(differences(a, b).isEmpty, "\(differences(a, b))")
+        let p = try #require(b.papers["p1"])
+        #expect(p.publication?.searchedAt == when && p.venue?.short == "ICLR")
+        #expect(!p.isInVenueSearch(.unsearched))
+    }
+
     @Test("各改各的：一台加标签，另一台改评分，两边都保留")
     func differentFields() async throws {
         let w = World()
