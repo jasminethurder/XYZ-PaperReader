@@ -2,17 +2,23 @@ import SwiftUI
 import PDFKit
 import PaperCore
 
+enum SettingsTab: String {
+    case general, appearance, sync, codex, translate, typeset, network
+}
+
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("通用", systemImage: "gearshape") }
-            AppearanceSettings().tabItem { Label("外观", systemImage: "paintbrush.pointed") }
-            CodexSettings().tabItem { Label("Codex", systemImage: "cpu") }
-            TranslateSettings().tabItem { Label("翻译", systemImage: "character.bubble") }
-            TypesetSettings().tabItem { Label("排版", systemImage: "textformat") }
-            NetworkSettings().tabItem { Label("网络", systemImage: "network") }
+        @Bindable var model = model
+        TabView(selection: $model.settingsTab) {
+            GeneralSettings().tabItem { Label("通用", systemImage: "gearshape") }.tag(SettingsTab.general)
+            AppearanceSettings().tabItem { Label("外观", systemImage: "paintbrush.pointed") }.tag(SettingsTab.appearance)
+            SyncSettings().tabItem { Label("同步", systemImage: "arrow.triangle.2.circlepath") }.tag(SettingsTab.sync)
+            CodexSettings().tabItem { Label("Codex", systemImage: "cpu") }.tag(SettingsTab.codex)
+            TranslateSettings().tabItem { Label("翻译", systemImage: "character.bubble") }.tag(SettingsTab.translate)
+            TypesetSettings().tabItem { Label("排版", systemImage: "textformat") }.tag(SettingsTab.typeset)
+            NetworkSettings().tabItem { Label("网络", systemImage: "network") }.tag(SettingsTab.network)
         }
         .frame(width: 620, height: 520)
         .environment(model)
@@ -32,7 +38,7 @@ struct GeneralSettings: View {
                         Button("打开") { NSWorkspace.shared.open(model.settings.libraryURL) }
                     }
                 }
-                Text("每篇论文一个文件夹（PDF、源码、译文、笔记、标注、对话）。可以把文献库放到 iCloud Drive 或网盘中，在多台 Mac 间同步。")
+                Text("每篇论文一个文件夹（PDF、源码、译文、笔记、标注、对话）。要在多台 Mac 上用同一个文献库，请在「同步」里打开同步，不要把整个文献库放进 iCloud 云盘或网盘：两台 Mac 同时改同一个文件容易丢改动。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 if AppPaths.isPrivacyProtected(model.settings.libraryURL) {
                     Label("这个位置受 macOS 隐私保护（文稿/桌面/下载/iCloud/外置磁盘）：首次访问会弹窗请求授权，且本应用未经 Apple 签名，更新后可能需要重新授权。", systemImage: "lock.shield")
@@ -87,6 +93,110 @@ struct GeneralSettings: View {
         panel.message = "选择文献库文件夹（会在其中创建 papers 子目录）"
         if panel.runModal() == .OK, let u = panel.url {
             model.settings.libraryPath = u.path
+        }
+    }
+}
+
+struct SyncSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let sync = model.sync
+        let folder = SyncCoordinator.folderURL(model.settings)
+        let isDefault = model.settings.syncFolder.trimmingCharacters(in: .whitespaces).isEmpty
+        Form {
+            Section("在多台 Mac 之间同步") {
+                #if DEMO
+                Text("演示版不能同步。").foregroundStyle(.secondary)
+                #else
+                Toggle("同步这个文献库", isOn: $model.settings.syncEnabled)
+                #endif
+                Text("每台 Mac 都留着一份完整的文献库，同步文件夹里只放用来交换的小文件：论文条目、文件夹、标签、阅读状态和位置、笔记、标注、对话、总结、译文文字。原文 PDF 不同步：在另一台 Mac 上打开一篇 arXiv 论文时，会自动从 arXiv 下载同一个版本。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                if !model.settings.syncEnabled {
+                    Text("打开之后，这台 Mac 的文献库会和同步文件夹里已有的内容合并，两边的论文都保留。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                if AppPaths.isCloudSynced(model.settings.libraryURL) {
+                    Label("这个文献库本身放在云盘里。云盘会把整个文献库也传到别的 Mac，和这里的同步叠在一起容易丢改动：建议先在「通用」里把文献库移回本机，再打开同步。", systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 11)).foregroundStyle(.orange)
+                }
+            }
+            Section("同步文件夹") {
+                LabeledContent("位置") {
+                    HStack {
+                        Text(isDefault ? "iCloud 云盘 › Paper Reader" : (folder.path as NSString).abbreviatingWithTildeInPath)
+                            .font(.system(size: 11.5)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        Button("更改…") { chooseFolder() }
+                        if sync.isOn { Button("打开") { NSWorkspace.shared.open(folder) } }
+                    }
+                }
+                Text("默认放在 iCloud 云盘里，也可以换成别的会自动同步的文件夹（比如其他网盘）。每台 Mac 都要选同一个文件夹。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                if AppPaths.isPrivacyProtected(folder) {
+                    Label("第一次访问这个位置时，macOS 会询问是否允许 Paper Reader 访问（iCloud 云盘、文稿、桌面等都是这样）。本应用未经 Apple 签名，更新后可能要再允许一次。", systemImage: "lock.shield")
+                        .font(.system(size: 11)).foregroundStyle(.orange)
+                }
+                if !isDefault {
+                    Button("恢复默认位置（iCloud 云盘 › Paper Reader）") { model.settings.syncFolder = "" }
+                        .controlSize(.small)
+                }
+            }
+            if model.settings.syncEnabled {
+                Section("状态") {
+                    // 每半分钟重画一次，“3 分钟前”这样的字不会停在旧的时刻
+                    TimelineView(.periodic(from: .now, by: 30)) { _ in
+                        LabeledContent("状态") {
+                            HStack(alignment: .firstTextBaseline) {
+                                statusLabel(sync)
+                                Spacer()
+                                Button("立即同步") { sync.syncNow() }.disabled(sync.status == .syncing)
+                            }
+                        }
+                        ForEach(sync.devices) { d in
+                            LabeledContent {
+                                Text("\(SyncCoordinator.ago(d.updatedAt))\(d.app.isEmpty ? "" : " · 版本 \(d.app)")").foregroundStyle(.secondary)
+                            } label: {
+                                Label(d.name + (d.id == sync.deviceID ? "（这台 Mac）" : ""), systemImage: d.id == sync.deviceID ? "laptopcomputer" : "laptopcomputer.and.arrow.down")
+                            }
+                        }
+                    }
+                }
+            }
+            Section("需要知道的") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("• 同步不是备份。在一台 Mac 上删除论文，其他 Mac 上的那一篇也会移到废纸篓（一次删得多时会先问你）。重要的文献库请另外备份。")
+                    Text("• 两台 Mac 都没联网时各自改了同一篇笔记，联网后较新的生效，另一份会存到那篇论文文件夹的「冲突副本」里，不会丢。")
+                    Text("• 导入的本地 PDF 和翻译出的中文 PDF 现在还不同步，在另一台 Mac 上能看到条目、笔记和双语对照。")
+                    Text("• 设置、Codex 登录和网络代理不同步，每台 Mac 各自设置。")
+                }
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    func statusLabel(_ sync: SyncCoordinator) -> some View {
+        switch sync.status {
+        case .off: Text("未开启").foregroundStyle(.secondary)
+        case .idle: Label(sync.statusText, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .syncing: HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在同步…") }
+        case .waiting: Label(sync.statusText, systemImage: "icloud.and.arrow.down").foregroundStyle(.secondary)
+        case .failed: Label(sync.statusText, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(4)
+        }
+    }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "选择"
+        panel.message = "选择同步文件夹（每台 Mac 都要选同一个，不能放在文献库里面）"
+        if panel.runModal() == .OK, let u = panel.url {
+            model.settings.syncFolder = AppPaths.lexicalPath(u) == AppPaths.lexicalPath(SyncFolder.defaultRoot) ? "" : u.path
         }
     }
 }

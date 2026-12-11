@@ -249,7 +249,7 @@ Press ⌘/ in the app for the full list.
 | Copy citation (GB/T 7714) | ⇧⌘C |
 | Open in new window | ⌥⌘O |
 
-The library lives in `~/PaperReader Library` by default (you can change it in Settings), one folder per paper; you can put it in iCloud Drive to sync it.
+The library lives in `~/PaperReader Library` by default (you can change it in Settings), one folder per paper.
 
 ## Build from source
 

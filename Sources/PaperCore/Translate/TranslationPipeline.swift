@@ -196,7 +196,8 @@ public final class TranslationPipeline: @unchecked Sendable {
 
     func save(_ doc: SegmentedDocument) throws {
         let data = try JSONEncoder().encode(doc)
-        try data.write(to: files.segments, options: .atomic)
+        // 只是重新编译时译文没有变：文件不动，别的 Mac 不用再收一遍
+        try JSONFile.writeIfChanged(data, to: files.segments)
     }
 
     // MARK: 译文复用

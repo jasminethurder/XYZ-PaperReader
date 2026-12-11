@@ -229,6 +229,8 @@ extension AppModel {
                 p.sourceKind = .webPage
             }
             NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
+            // 另一台 Mac 上导入过、这里只是把原文重新取回来：译文和总结已经同步过来了，不再自动处理
+            if self.sync.remoteOrigin.contains(pid) { return }
             self.toast("已导入网页：\(doc.title)")
             self.autoProcess(pid)
         }

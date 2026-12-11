@@ -85,6 +85,15 @@ struct ContentView: View {
         } message: {
             Text("论文文件夹（PDF、译文、笔记、标注、对话）会移到废纸篓，可以撤销。")
         }
+        // 别的 Mac 上删了不少论文：先问一声，再动这台 Mac 上的
+        .alert(syncDeleteTitle, isPresented: Binding(get: { model.sync.deleteRequest != nil }, set: { if !$0, let r = model.sync.deleteRequest { model.sync.postponeDeletes(r) } }),
+               presenting: model.sync.deleteRequest) { r in
+            Button("移到废纸篓", role: .destructive) { model.sync.approveDeletes(r) }
+            Button("保留这些论文") { model.sync.keepDeleted(r) }
+            Button("稍后再说", role: .cancel) { model.sync.postponeDeletes(r) }
+        } message: { r in
+            Text(syncDeleteMessage(r))
+        }
         .overlay(alignment: .top) { ClipboardBanner().padding(.top, 8) }
         .tint(Palette.tint)
     }
@@ -288,6 +297,16 @@ extension ContentView {
             }
         }
         return handled
+    }
+
+    var syncDeleteTitle: String {
+        "另一台 Mac 上删除了 \(model.sync.deleteRequest?.papers.count ?? 0) 篇论文"
+    }
+
+    func syncDeleteMessage(_ r: SyncDeleteRequest) -> String {
+        let titles = r.papers.compactMap { model.paper($0)?.displayTitle }.prefix(3).map { "「\(SyncCoordinator.short($0, 30))」" }
+        let sample = titles.isEmpty ? "" : "包括" + titles.joined(separator: "、") + (r.papers.count > titles.count ? "等" : "") + "。\n"
+        return sample + "这台 Mac 上也移到废纸篓吗？选“保留”的话，这些论文会回到所有 Mac 上。"
     }
 
     var deleteTitle: String {

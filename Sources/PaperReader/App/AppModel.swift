@@ -209,9 +209,18 @@ final class AppModel {
     }
     private(set) var store: LibraryStore
     var papers: [Paper] = [] {
-        didSet { rebuildPaperIndex() }
+        didSet {
+            rebuildPaperIndex()
+            sync.noteChange()
+        }
     }
-    var index = LibraryIndex()
+    var index = LibraryIndex() {
+        didSet { sync.noteChange() }
+    }
+    /// 多台 Mac 之间的同步
+    let sync = SyncCoordinator()
+    /// 设置窗口现在开着的那一页
+    var settingsTab: SettingsTab = .general
 
     var sidebar: SidebarItem? = .all {
         didSet { if sidebar != oldValue { refreezeOpenedOrder() } }
@@ -300,8 +309,10 @@ final class AppModel {
     let links = LibraryLinks()
     /// 下载完成后要翻译的论文（领域追踪里点“加入并翻译”）
     @ObservationIgnored var translateAfterImport: Set<String> = []
-    @ObservationIgnored private var chatSessions: [String: ChatSession] = [:]
-    @ObservationIgnored private var annotationStores: [String: AnnotationStore] = [:]
+    @ObservationIgnored var chatSessions: [String: ChatSession] = [:]
+    @ObservationIgnored var annotationStores: [String: AnnotationStore] = [:]
+    /// 这次启动里已经自动开始下载过原文的论文（失败了不反复重试）
+    @ObservationIgnored var autoDownloaded: Set<String> = []
     @ObservationIgnored private var writeFailObserver: NSObjectProtocol?
     @ObservationIgnored private var lastWriteError: (String, Date)?
 
@@ -321,6 +332,7 @@ final class AppModel {
             MainActor.assumeIsolated { self?.reportWriteError(message) }
         }
         radar.app = self
+        sync.app = self
         // 文献库在后台加载：访问受保护文件夹时 macOS 可能弹窗授权，不能阻塞界面
         Task {
             await reloadLibrary()
@@ -400,6 +412,9 @@ final class AppModel {
     private func applySettings(old: AppSettings) {
         if settings.libraryPath != old.libraryPath {
             store = LibraryStore(root: settings.libraryURL)
+            // 换文献库：先停掉同步，新的文献库读完再按它重新开始
+            libraryLoaded = false
+            sync.restart()
             chatSessions = [:]
             annotationStores = [:]
             readerSessions = [:]
@@ -429,6 +444,7 @@ final class AppModel {
         }
         Motion.preferred = settings.motion
         if settings.lookupVenues, !old.lookupVenues { updateVenues() }
+        if settings.libraryPath == old.libraryPath, settings.syncEnabled != old.syncEnabled || settings.syncFolder != old.syncFolder { sync.restart() }
     }
 
     // MARK: 文献库
@@ -459,6 +475,7 @@ final class AppModel {
         index = result.index
         radar.load(libraryRoot: store.root)
         libraryLoaded = true
+        sync.restart()
         refreezeOpenedOrder()
         let known = Set(papers.map(\.id))
         // 一篇都没有时多半是文献库暂时读不到（外置硬盘没接上），标签先留着
@@ -491,12 +508,12 @@ final class AppModel {
         }
         #if DEMO
         DemoDirector.start(self)
+        #elseif DEBUG
+        SyncProbe.start(self)
         #endif
-        if index.collections.isEmpty && papers.isEmpty {
-            index.collections = [
-                PaperCollection(name: "待精读", icon: "bookmark", colorHex: "#E5609B", order: 0),
-                PaperCollection(name: "我的方向", icon: "brain", colorHex: "#5B7CFA", order: 1),
-            ]
+        // 打开了同步的空文献库不放自带的文件夹：另一台 Mac 上的分类马上就会同步过来
+        if index.collections.isEmpty && papers.isEmpty && !settings.syncEnabled {
+            index.collections = PaperCollection.starters
             store.saveIndex(index)
         }
     }
@@ -821,26 +838,41 @@ final class AppModel {
     }
 
     func deletePapers(_ ids: Set<String>) {
+        let (trashed, removed) = removePapers(ids)
+        guard !removed.isEmpty else { return }
+        // 记下是用户删的：同步时别的 Mac 上也删。只是文件夹不见了（没接硬盘、手动移走）不会走到这里
+        sync.recordDeleted(Array(removed))
+        let msg = removed.count == 1 ? "已移到废纸篓" : "已将 \(removed.count) 篇论文移到废纸篓"
+        toast(msg, actionLabel: trashed.isEmpty ? nil : "撤销") { [weak self] in
+            self?.restorePapers(trashed)
+        }
+    }
+
+    /// 把论文移到废纸篓，并收拾好界面上和它有关的东西。没能移走的留在文献库里。
+    /// - Returns: 废纸篓里的位置（撤销用），和确实移走了的论文
+    func removePapers(_ ids: Set<String>) -> (trashed: [(String, URL)], removed: Set<String>) {
         var trashed: [(String, URL)] = []
+        var removed: Set<String> = []
         for id in ids {
             cancelJobs(id)
             do {
                 if let u = try store.trash(id) { trashed.append((id, u)) }
-            } catch { toast("删除失败：\(error.localizedDescription)", error: true) }
+                removed.insert(id)
+            } catch {
+                toast("删除失败：\(error.localizedDescription)", error: true)
+                continue
+            }
             chatSessions[id] = nil
             annotationStores = annotationStores.filter { !$0.key.hasPrefix(id + "/") }
             readerSessions[id] = nil
             readerSessionOrder.removeAll { $0 == id }
             _ = tabs.close(id)
         }
-        papers.removeAll { ids.contains($0.id) }
-        translationQueue.removeAll { ids.contains($0.paperId) }
-        failures.removeAll { ids.contains($0.paperId) }
-        selection.subtract(ids)
-        let msg = ids.count == 1 ? "已移到废纸篓" : "已将 \(ids.count) 篇论文移到废纸篓"
-        toast(msg, actionLabel: trashed.isEmpty ? nil : "撤销") { [weak self] in
-            self?.restorePapers(trashed)
-        }
+        papers.removeAll { removed.contains($0.id) }
+        translationQueue.removeAll { removed.contains($0.paperId) }
+        failures.removeAll { removed.contains($0.paperId) }
+        selection.subtract(removed)
+        return (trashed, removed)
     }
 
     func restorePapers(_ items: [(String, URL)]) {
@@ -1127,6 +1159,10 @@ final class AppModel {
         let ids = papers.filter { $0.origin == .arxiv }.map(\.id)
         let store = self.store
         Task {
+            // 从别的 Mac 同步来的论文本来就没有原文（打开时再下载），不算“没下载完”
+            await sync.whenLoaded()
+            let synced = sync.remoteOrigin
+            let ids = ids.filter { !synced.contains($0) }
             let missing = await Task.detached(priority: .utility) {
                 // iCloud 里还没下载到本地的文件不算
                 ids.filter { id in
@@ -1144,6 +1180,11 @@ final class AppModel {
 
     func download(_ pid: String) {
         guard let p = paper(pid), let aid = p.arxiv else { return }
+        // 别的 Mac 同步来的论文：条目信息、译文、总结都已经有了，只取原文和源码
+        if sync.remoteOrigin.contains(pid), !p.title.isEmpty, p.arxivVersion != nil {
+            downloadOriginalOnly(pid, aid)
+            return
+        }
         let files = files(pid)
         runJob(pid, .download) { [weak self] rep in
             guard let self else { return }
@@ -1188,6 +1229,30 @@ final class AppModel {
                 default: self.summarizeBrief(pid)
                 }
             }
+        }
+    }
+
+    /// 打开一篇从另一台 Mac 同步来、原文还不在本机的 arXiv 论文时：自动下载原文
+    func downloadSyncedOriginal(_ pid: String) {
+        guard sync.remoteOrigin.contains(pid), needsDownload(pid), autoDownloaded.insert(pid).inserted else { return }
+        download(pid)
+    }
+
+    /// 只下载原文 PDF 和 LaTeX 源码（和另一台 Mac 上同一个版本），不改条目信息，也不自动翻译、总结
+    private func downloadOriginalOnly(_ pid: String, _ aid: ArxivID) {
+        let files = files(pid)
+        runJob(pid, .download, label: "下载原文") { [weak self] rep in
+            guard let self else { return }
+            rep.report("下载原文", 0.02, nil)
+            let mixer = DownloadProgressMixer { f in rep.report("下载 PDF 与 LaTeX 源码", f, nil) }
+            async let pdfTask: Void = ArxivClient.downloadPDF(aid, to: files.originalPDF) { f in mixer.update(pdf: f) }
+            async let sourceTask = ArxivClient.downloadSource(aid, into: files.sourceDir, workDir: files.dir) { f in mixer.update(source: f) }
+            try await pdfTask
+            NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
+            // 源码只是重新编译中文 PDF 时才用得上，取不到不算失败
+            if let kind = try? await sourceTask { self.update(pid) { $0.sourceKind = kind } }
+            _ = await Task.detached { PaperText.fullText(files: files) }.value
+            NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
         }
     }
 

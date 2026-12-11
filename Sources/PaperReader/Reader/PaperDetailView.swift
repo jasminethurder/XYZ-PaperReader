@@ -174,11 +174,18 @@ struct PaperDetailView: View {
                 refreshStamps()
                 setup(paper)
             }
+            // 从另一台 Mac 同步来、原文还不在这台 Mac 上的论文：停在这篇上一会儿就开始下载（只是在列表里划过不会）
+            .task(id: paperId) {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if !Task.isCancelled { model.downloadSyncedOriginal(paperId) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .paperFilesChanged)) { n in
                 if (n.object as? String) == paperId {
                     fileToken = UUID().uuidString
                     refreshStamps()
-                    if mode == .original, paper.translation.hasPDF, model.settings.defaultReadingMode == .translated { mode = .translated }
+                    // 本机刚翻译完：按设置切到译文。别的 Mac 同步来的内容不打断正在读的模式
+                    let synced = (n.userInfo?["sync"] as? Bool) == true
+                    if !synced, mode == .original, paper.translation.hasPDF, model.settings.defaultReadingMode == .translated { mode = .translated }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .paperSupplementsChanged)) { notification in
@@ -940,6 +947,8 @@ struct TranslationStatusView: View {
                 }
             } else if let p, !originalExists, mode == .original || p.translation.status == .none {
                 missingOriginal(p)
+            } else if let p, translatedElsewhere(p) {
+                syncedTranslation(p)
             } else if let p {
                 VStack(spacing: 14) {
                     Image(systemName: p.translation.status == .failed ? "exclamationmark.triangle" : "character.book.closed.zh")
@@ -980,22 +989,89 @@ struct TranslationStatusView: View {
         .background(Palette.pane)
     }
 
-    /// 原文 PDF 不在本地：没下载完，或文件被移走了
+    /// 原文 PDF 不在本地：没下载完，文件被移走了，或者这篇是从另一台 Mac 同步来的
+    @ViewBuilder
     func missingOriginal(_ p: Paper) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: p.arxiv != nil ? "arrow.down.doc" : "questionmark.folder").font(.system(size: 40, weight: .light)).foregroundStyle(Palette.accent)
-            Text(p.arxiv != nil ? "原文还没有下载" : "找不到原文 PDF").font(.title3.weight(.semibold))
-            Text(p.arxiv != nil ? "上次下载没有完成（断网、退出或取消）。下载完成后会按设置自动翻译。" : "文件可能被移走或删除了，可以在 Finder 中查看这篇论文的文件夹。")
-                .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+        if model.sync.remoteOrigin.contains(paperId) {
+            syncedWithoutOriginal(p)
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: p.arxiv != nil ? "arrow.down.doc" : "questionmark.folder").font(.system(size: 40, weight: .light)).foregroundStyle(Palette.accent)
+                Text(p.arxiv != nil ? "原文还没有下载" : "找不到原文 PDF").font(.title3.weight(.semibold))
+                Text(p.arxiv != nil ? "上次下载没有完成（断网、退出或取消）。下载完成后会按设置自动翻译。" : "文件可能被移走或删除了，可以在 Finder 中查看这篇论文的文件夹。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+                HStack {
+                    if let a = p.arxiv {
+                        Button { model.download(paperId) } label: { Label("重新下载", systemImage: "arrow.clockwise").padding(.horizontal, 8) }
+                            .buttonStyle(.borderedProminent)
+                        Button("打开 arXiv 页面") { NSWorkspace.shared.open(a.absURL) }
+                    } else {
+                        Button("在 Finder 中显示") { model.revealInFinder(paperId) }
+                    }
+                    if p.translation.hasBilingual { Button("查看双语对照") { mode = .bilingual } }
+                }
+                .controlSize(.large)
+            }
+        }
+    }
+
+    /// 从另一台 Mac 同步来的论文：条目和文字都在，原文 PDF 要另外取
+    func syncedWithoutOriginal(_ p: Paper) -> some View {
+        let page = p.origin == .web ? p.sourceURL.flatMap { URL(string: $0) } : nil
+        let title: String, detail: String
+        if let a = p.arxiv {
+            title = "原文还没有下载到这台 Mac"
+            detail = "这篇论文是从另一台 Mac 同步来的。条目、笔记、标注、总结和译文文字已经在这里；原文从 arXiv 下载，和那边是同一个版本（\(a.versioned)）。"
+        } else if page != nil {
+            title = "网页原文还没有取到这台 Mac"
+            detail = "这篇是在另一台 Mac 上导入的网页。条目、笔记、标注、总结和译文文字已经同步过来；原文可以在这台 Mac 上重新抓取一次。"
+        } else {
+            title = "原文 PDF 在另一台 Mac 上"
+            detail = "这篇是在另一台 Mac 上导入的 PDF。导入的 PDF 现在还不同步；条目、笔记、标注、总结和译文文字已经同步过来。"
+        }
+        return VStack(spacing: 14) {
+            Image(systemName: p.arxiv != nil || page != nil ? "arrow.down.doc" : "laptopcomputer.and.arrow.down").font(.system(size: 40, weight: .light)).foregroundStyle(Palette.accent)
+            Text(title).font(.title3.weight(.semibold))
+            Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
             HStack {
                 if let a = p.arxiv {
-                    Button { model.download(paperId) } label: { Label("重新下载", systemImage: "arrow.clockwise").padding(.horizontal, 8) }
+                    Button { model.download(paperId) } label: { Label("下载原文", systemImage: "arrow.down.circle").padding(.horizontal, 8) }
                         .buttonStyle(.borderedProminent)
                     Button("打开 arXiv 页面") { NSWorkspace.shared.open(a.absURL) }
-                } else {
-                    Button("在 Finder 中显示") { model.revealInFinder(paperId) }
+                } else if let page {
+                    Button { model.importWeb(paperId, url: page) } label: { Label("重新抓取网页", systemImage: "arrow.down.circle").padding(.horizontal, 8) }
+                        .buttonStyle(.borderedProminent)
+                    Button("打开原网页") { NSWorkspace.shared.open(page) }
                 }
                 if p.translation.hasBilingual { Button("查看双语对照") { mode = .bilingual } }
+            }
+            .controlSize(.large)
+        }
+    }
+
+    /// 译文是在另一台 Mac 上翻译的：文字同步过来了，中文 PDF 没有（这台 Mac 上也没编译过）
+    func translatedElsewhere(_ p: Paper) -> Bool {
+        guard p.translation.status == .done, !p.translation.hasPDF else { return false }
+        // 网页文章的中文 PDF 不经过 TeX，只要翻译完成就会有：没有，就是在别处翻译的
+        if p.origin == .web { return true }
+        // 没有 LaTeX 源码的 PDF 只有双语对照，本来就没有中文 PDF
+        guard p.translation.mode != .text else { return false }
+        return !FileManager.default.fileExists(atPath: model.files(paperId).buildDir.path)
+    }
+
+    func syncedTranslation(_ p: Paper) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "character.book.closed.zh").font(.system(size: 40, weight: .light)).foregroundStyle(Palette.accent)
+            Text("译文已经同步过来，中文 PDF 不在这台 Mac 上").font(.title3.weight(.semibold))
+            Text("这篇是在另一台 Mac 上翻译的。逐段双语对照可以直接看；中文 PDF 现在还不同步。" + (p.hasSource && model.toolchain.hasAny ? "这台 Mac 装了 TeX，也可以用同步来的译文在本机重新排版一份，不需要重新翻译。" : ""))
+                .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
+            HStack {
+                if p.translation.hasBilingual {
+                    Button { mode = .bilingual } label: { Label("查看双语对照", systemImage: "text.justify.leading").padding(.horizontal, 8) }
+                        .buttonStyle(.borderedProminent)
+                }
+                if p.hasSource, model.toolchain.hasAny { Button("在本机生成中文 PDF") { model.recompile(paperId) } }
+                if originalExists { Button("阅读原文") { mode = .original } }
             }
             .controlSize(.large)
         }

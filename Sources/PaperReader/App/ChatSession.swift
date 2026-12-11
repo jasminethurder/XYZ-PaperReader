@@ -52,12 +52,30 @@ final class ChatSession {
         var h = ChatHistory()
         h.messages = messages
         try? JSONEncoder.pretty.encode(h).write(to: files.chat, options: .atomic)
+        NotificationCenter.default.post(name: .paperDocSaved, object: paperId)
+    }
+
+    /// 同步把别的 Mac 上的对话写进来之后：换成磁盘上的内容
+    func reloadFromDisk() {
+        guard !isResponding else { return }
+        let before = messages
+        messages = []
+        others = []
+        load()
+        if messages != before {
+            // Codex 那边的会话还停在原来的对话上，下次提问时重新开始
+            threadId = nil
+            unsent = nil
+            resolveSources()
+        }
+        revision += 1
     }
 
     /// 返回是否写成功
     @discardableResult
     private func saveOthers() -> Bool {
         guard let files else { return false }
+        defer { NotificationCenter.default.post(name: .paperDocSaved, object: paperId) }
         if others.isEmpty { try? FileManager.default.removeItem(at: files.chatArchive); return true }
         var a = ChatArchive()
         a.conversations = others
@@ -405,6 +423,21 @@ final class AnnotationStore {
                 }
             }
         }
+        NotificationCenter.default.post(name: .paperDocSaved, object: nil)
+    }
+
+    /// 等排着队的标注保存都落盘（同步换文件之前调用）
+    static func flushWrites() { writeQueue.sync {} }
+
+    /// 同步把别的 Mac 上的标注写进来之后：换成磁盘上的内容。读不懂就保持原样
+    func reloadFromDisk() {
+        if let data = try? Data(contentsOf: url) {
+            guard let list = PaperAnnotation.decodeList(data) else { return }
+            if list != items { items = list }
+        } else if !items.isEmpty {
+            items = []
+        }
+        revision += 1
     }
 
     var sorted: [PaperAnnotation] {

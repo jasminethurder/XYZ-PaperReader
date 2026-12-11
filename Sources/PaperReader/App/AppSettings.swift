@@ -69,6 +69,12 @@ struct AppSettings: Codable, Equatable {
     /// 书架上默认用自动生成的书衣，还是论文首页
     var pageCovers: Bool = false
 
+    // 同步
+    /// 在多台 Mac 之间同步文献库
+    var syncEnabled: Bool = false
+    /// 同步文件夹的位置；空 = iCloud 云盘里的「Paper Reader」
+    var syncFolder: String = ""
+
     static let key = "PaperReader.settings.v1"
 
     static func load() -> AppSettings {
@@ -80,6 +86,10 @@ struct AppSettings: Codable, Equatable {
         demo.watchClipboard = false
         return demo
         #else
+        #if DEBUG && !DEMO
+        // 同步的实机检查：用脚本给的隔离目录，不读系统里存的设置
+        if let probe = SyncProbe.settings() { return probe }
+        #endif
         guard let data = UserDefaults.standard.data(forKey: key),
               let s = try? JSONDecoder().decode(AppSettings.self, from: data) else { return AppSettings() }
         return s
@@ -87,6 +97,9 @@ struct AppSettings: Codable, Equatable {
     }
 
     func save() {
+        #if DEBUG && !DEMO
+        if SyncProbe.active { return }
+        #endif
         if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key) }
     }
 
@@ -138,6 +151,8 @@ struct AppSettings: Codable, Equatable {
         motion = v(.motion, d.motion)
         landscape = v(.landscape, d.landscape)
         pageCovers = v(.pageCovers, d.pageCovers)
+        syncEnabled = v(.syncEnabled, d.syncEnabled)
+        syncFolder = v(.syncFolder, d.syncFolder)
         // 以前只有“夜间模式”开关：没有新字段时沿用它
         pdfTheme = v(.pdfTheme, pdfDarkMode ? .dark : .original)
     }

@@ -62,7 +62,16 @@ public enum BilingualExporter {
                 }
             }
         }
-        if let data = try? JSONEncoder().encode(payload) { try? data.write(to: url, options: .atomic) }
+        write(payload, to: url)
+    }
+
+    /// 把对照内容写进文件。和已有的一样（或者只差在图片路径是另一台 Mac 上的写法）就不动文件：
+    /// 重新编译不会平白多出一次“改动”，让别的 Mac 再收一遍。
+    public static func write(_ payload: Payload, to url: URL) {
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        let dir = url.deletingLastPathComponent()
+        if let old = try? Data(contentsOf: url), JSONFile.sameContent(localized(old, paperDir: dir), localized(data, paperDir: dir)) { return }
+        try? data.write(to: url, options: .atomic)
     }
 
     static func parseAux(_ aux: String) -> ([String: String], [String: String]) {
@@ -307,5 +316,52 @@ public extension SegmentedDocument {
         var tmp = self
         tmp.template = masked
         return tmp.render(translated: translated).text
+    }
+}
+
+// MARK: 插图地址换算
+
+public extension BilingualExporter {
+    /// 双语对照文件里的插图地址，是生成它的那台 Mac 上的绝对路径。文献库搬过位置、或者这份文件是从另一台 Mac
+    /// 同步来的，地址就对不上了：打开时按这篇论文在本机的文件夹换算。不在论文文件夹里面的地址去掉。
+    /// 只改内存里的这一份，不改文件（文件要和别的 Mac 上的保持一样）。
+    static func localize(_ payload: inout [String: Any], paperDir: URL) {
+        if let images = payload["images"] as? [String: Any] {
+            var out: [String: String] = [:]
+            for (name, value) in images {
+                if let s = value as? String, let u = rebase(s, paperDir: paperDir) { out[name] = u }
+            }
+            payload["images"] = out
+        }
+        if let base = payload["baseURL"] as? String {
+            payload["baseURL"] = rebase(base, paperDir: paperDir) ?? paperDir.absoluteString
+        }
+    }
+
+    /// 内容不用换算时原样返回
+    static func localized(_ data: Data, paperDir: URL) -> Data {
+        guard var payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return data }
+        let before = (payload["images"] as? [String: String]) ?? [:], base = payload["baseURL"] as? String
+        localize(&payload, paperDir: paperDir)
+        if (payload["images"] as? [String: String]) == before, payload["baseURL"] as? String == base { return data }
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? data
+    }
+
+    /// “…/papers/<论文>/source/fig.png” → 本机这篇论文文件夹里的同一个文件
+    static func rebase(_ string: String, paperDir: URL) -> String? {
+        guard let old = URL(string: string), old.isFileURL else { return nil }
+        let id = paperDir.lastPathComponent
+        let parts = old.standardizedFileURL.pathComponents
+        var cut = parts.indices.dropFirst().first { parts[$0] == id && parts[$0 - 1] == "papers" }
+        if cut == nil { cut = parts.firstIndex(of: id) }
+        guard let cut, cut + 1 < parts.count else { return nil }
+        var url = paperDir
+        for part in parts[(cut + 1)...] {
+            if part == ".." || part == "/" || part.isEmpty { return nil }
+            url.appendPathComponent(part)
+        }
+        let out = url.absoluteString
+        // 原来是目录地址（以 / 结尾）的，换算后也保持
+        return string.hasSuffix("/") && !out.hasSuffix("/") ? out + "/" : out
     }
 }

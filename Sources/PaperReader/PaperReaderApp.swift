@@ -69,6 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model?.commitAllOpened()
             // 等待排队中的写入完成，避免退出时丢失最后的修改
             model?.store.flush()
+            AnnotationStore.flushWrites()
+            // 把还没写出去的改动放进同步文件夹
+            model?.sync.flushBeforeQuit()
         }
         CodexAppServer.terminateAll()
     }

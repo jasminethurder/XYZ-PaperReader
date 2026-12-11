@@ -115,7 +115,7 @@ public final class TextModePipeline: @unchecked Sendable {
         let blocks = doc.units.map { BilingualExporter.Block(t: "u", id: $0.id, kind: "plain", en: $0.source, zh: $0.state == .done ? $0.translation : nil, state: $0.state.rawValue, key: "u\($0.id)") }
         var payload = BilingualExporter.Payload(blocks: blocks, macros: [:], images: [:], baseURL: files.dir.absoluteString)
         payload.plain = true
-        if let data = try? JSONEncoder().encode(payload) { try? data.write(to: files.bilingual, options: .atomic) }
+        BilingualExporter.write(payload, to: files.bilingual)
         var outcome = PipelineOutcome()
         outcome.total = doc.units.count
         outcome.failed = doc.units.filter { $0.state == .failed }.count
@@ -219,6 +219,6 @@ public final class TextModePipeline: @unchecked Sendable {
         }
         var payload = BilingualExporter.Payload(blocks: blocks, macros: [:], images: [:], baseURL: files.dir.absoluteString)
         payload.plain = true
-        if let data = try? JSONEncoder().encode(payload) { try? data.write(to: files.bilingual, options: .atomic) }
+        BilingualExporter.write(payload, to: files.bilingual)
     }
 }

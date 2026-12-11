@@ -247,7 +247,7 @@ App 会从登录 shell 读取 PATH 和 HTTPS_PROXY，所以通过 nvm 安装的 
 | 复制引用（GB/T 7714） | ⇧⌘C |
 | 在新窗口中打开 | ⌥⌘O |
 
-文献库默认在 `~/PaperReader Library`（可在设置里更改），每篇论文一个文件夹，可放到 iCloud Drive 同步。
+文献库默认在 `~/PaperReader Library`（可在设置里更改），每篇论文一个文件夹。
 
 ## 从源码构建
 

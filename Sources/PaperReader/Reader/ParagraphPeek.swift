@@ -125,7 +125,8 @@ enum ParagraphPeek {
 
     private static func payload(_ url: URL, key: String) -> [String: Any]? {
         if let p = payloads[key] { return p }
-        guard let data = try? Data(contentsOf: url), let p = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard let data = try? Data(contentsOf: url), var p = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        BilingualExporter.localize(&p, paperDir: url.deletingLastPathComponent())
         if payloads.count > 3 { payloads.removeAll() }
         payloads[key] = p
         return p

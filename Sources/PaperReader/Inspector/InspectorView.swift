@@ -68,6 +68,8 @@ struct NotesView: View {
     @AppStorage("notes.layout") private var layout = "edit"   // edit / split / preview
     @State private var saveTask: Task<Void, Never>?
     @State private var loaded = false
+    /// 磁盘上的内容（上次读到或存下的）。和它不一样，说明文件被别处改了（比如同步写进了另一台 Mac 上的笔记）
+    @State private var onDisk = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -110,8 +112,11 @@ struct NotesView: View {
         .onAppear { load() }
         .onDisappear { saveNow() }
         .onReceive(NotificationCenter.default.publisher(for: .notesChanged)) { n in
-            if (n.object as? String) == paperId { loaded = false; load() }
+            guard (n.object as? String) == paperId else { return }
+            if (n.userInfo?["sync"] as? Bool) == true { adoptSynced() } else { loaded = false; load() }
         }
+        // 退出应用前：把刚输入、还没到自动保存时间的内容存下来
+        .onReceive(NotificationCenter.default.publisher(for: .saveReaderState)) { _ in saveNow() }
     }
 
     var editor: some View {
@@ -139,7 +144,26 @@ struct NotesView: View {
     func load() {
         guard !loaded else { return }
         text = TextFile.read(model.files(paperId).notes) ?? ""
+        onDisk = text
         loaded = true
+    }
+
+    /// 同步把另一台 Mac 上的笔记写进来了：换成新内容。这边刚输入还没存下的，另存一份
+    func adoptSynced() {
+        guard loaded else { return }
+        saveTask?.cancel()
+        let new = TextFile.read(model.files(paperId).notes) ?? ""
+        if text != onDisk, text != new { keepUnsaved() }
+        text = new
+        onDisk = new
+    }
+
+    /// 还没存下的内容放进这篇论文的「冲突副本」文件夹
+    func keepUnsaved() {
+        guard let url = try? SyncDocs.conflictURL(for: "notes.md", in: model.files(paperId).dir), (try? TextFile.write(text, to: url)) != nil else { return }
+        model.toast("这篇笔记刚换成了另一台 Mac 上较新的内容，你还没保存的那部分另存了一份副本", symbol: "doc.on.doc", actionLabel: "在访达中显示") {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
     }
 
     func scheduleSave() {
@@ -154,7 +178,20 @@ struct NotesView: View {
         guard loaded else { return }
         let url = model.files(paperId).notes
         let existing = TextFile.read(url) ?? ""
-        if existing != text { try? TextFile.write(text, to: url) }
+        if existing == text {
+            onDisk = text
+            return
+        }
+        if existing != onDisk {
+            // 文件在这期间被换成了别处的内容：不去覆盖它
+            keepUnsaved()
+            text = existing
+            onDisk = existing
+            return
+        }
+        guard (try? TextFile.write(text, to: url)) != nil else { return }
+        onDisk = text
+        NotificationCenter.default.post(name: .paperDocSaved, object: paperId)
     }
 
     func export() {

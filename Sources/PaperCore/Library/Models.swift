@@ -243,6 +243,14 @@ public struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public extension PaperCollection {
+    /// 空文献库第一次打开时自带的文件夹
+    static var starters: [PaperCollection] {
+        [PaperCollection(name: "待精读", icon: "bookmark", colorHex: "#E5609B", order: 0),
+         PaperCollection(name: "我的方向", icon: "brain", colorHex: "#5B7CFA", order: 1)]
+    }
+}
+
 public struct LibraryIndex: Codable, Sendable {
     public var version: Int = 1
     public var collections: [PaperCollection] = []

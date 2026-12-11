@@ -156,11 +156,13 @@ struct BilingualView: View {
         loadedToken = token
         rendered = false
         let url = model.files(paperId).bilingual
+        let dir = model.files(paperId).dir
         let layoutValue = layout.rawValue
         let size = Int(model.settings.bilingualFontSize)
         Task.detached(priority: .userInitiated) {
             guard let data = try? Data(contentsOf: url) else { return }
-            let json = String(decoding: data, as: UTF8.self)
+            // 插图地址按本机的位置换算（这份文件可能是另一台 Mac 生成的）
+            let json = String(decoding: BilingualExporter.localized(data, paperDir: dir), as: UTF8.self)
             await MainActor.run {
                 web.controller.invokeRaw("render", json: json, "{\"layout\":\"\(layoutValue)\",\"fontSize\":\(size)}")
             }
