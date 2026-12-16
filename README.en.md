@@ -39,7 +39,7 @@ Written in SwiftUI and PDFKit. Translation, close reading and chat call models t
 ## Install
 
 1. Download the zip from [Releases](https://github.com/jasminethurder/XYZ-PaperReader/releases/latest), unzip it and drag the app into Applications. It runs on Apple Silicon and Intel and needs macOS 14 or later.
-2. The app is not notarized by Apple, so macOS blocks it on first launch: double-click it once, then click "Open Anyway" at the bottom of System Settings → Privacy & Security. Or run `xattr -dr com.apple.quarantine "/Applications/XYZ PaperReader.app"` in Terminal (in 1.3.0 the file is called `Paper Reader.app`).
+2. The app is not notarized by Apple, so macOS blocks it on first launch: double-click it once, then click "Open Anyway" at the bottom of System Settings → Privacy & Security. Or run `xattr -dr com.apple.quarantine "/Applications/XYZ PaperReader.app"` in Terminal (if you upgraded from 1.3.0 or earlier, the file may still be called `Paper Reader.app`).
 3. Install and log in to Codex: `npm install -g @openai/codex && codex login`. The ChatGPT desktop app's own codex works too. Without Codex you can still import, read and organize papers. Settings → Codex → 一键检查 (Check) tells you what is missing.
 4. (Recommended) Install TeX for Chinese PDFs: `brew install --cask mactex-no-gui`, or install Tectonic with one click in Settings → 排版 (Typesetting). Without TeX, only the bilingual view is available.
 

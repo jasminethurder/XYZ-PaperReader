@@ -37,7 +37,7 @@ macOS 原生论文阅读器：粘贴 arXiv 链接，得到保留原版式的中�
 ## 安装
 
 1. 从 [Releases](https://github.com/jasminethurder/XYZ-PaperReader/releases/latest) 下载 zip，解压后把应用拖进「应用程序」。支持 Apple 芯片和 Intel，需要 macOS 14 及以上。
-2. 应用没有经过 Apple 公证，第一次打开会被拦截：先双击一次，再到「系统设置 → 隐私与安全性」底部点「仍要打开」。也可以在终端运行 `xattr -dr com.apple.quarantine "/Applications/XYZ PaperReader.app"`（1.3.0 的文件名是 `Paper Reader.app`）。
+2. 应用没有经过 Apple 公证，第一次打开会被拦截：先双击一次，再到「系统设置 → 隐私与安全性」底部点「仍要打开」。也可以在终端运行 `xattr -dr com.apple.quarantine "/Applications/XYZ PaperReader.app"`（从 1.3.0 及更早版本升级上来的，文件名可能还是 `Paper Reader.app`）。
 3. 安装并登录 Codex：`npm install -g @openai/codex && codex login`，装了自带 Codex 的 ChatGPT 桌面版也可以。没有 Codex 时仍然可以导入、阅读和管理论文。「设置 → Codex → 一键检查」会说明缺什么。
 4. （推荐）安装 TeX 用来生成中文 PDF：`brew install --cask mactex-no-gui`，或在「设置 → 排版」里一键安装 Tectonic。没有 TeX 时只有逐段双语的视图。
 
