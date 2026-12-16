@@ -1,3 +1,5 @@
+<sub>[← Back to XYZ Suite](https://github.com/jasminethurder/XYZ-Suite)</sub>
+
 <div align="center">
 
 <img src="docs/media/icon.png" width="116" alt="XYZ PaperReader icon">
