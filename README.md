@@ -1,3 +1,5 @@
+<sub>[← 返回 XYZ 全家桶](https://github.com/jasminethurder/XYZ-Suite)</sub>
+
 <div align="center">
 
 <img src="docs/media/icon.png" width="116" alt="XYZ PaperReader 图标">
