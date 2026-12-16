@@ -13,6 +13,11 @@ import PDFKit
 //   prtool refs <pdf>                         （引用链接 → 参考文献条目）
 //   prtool venue <arXiv 编号…> [--openreview]    （查出处：备注 / 期刊引用 + OpenAlex、Crossref，只用公开编号）
 //   prtool update [--current 1.1.0] [--download]   （查 GitHub 上的最新版本；--download 下载并检查，不安装）
+//   prtool rebuild <论文目录>                  （只重新编译中文 PDF，不重新翻译）
+//   prtool graph <文献库目录>                   （星图的数据，只读，不联网）
+//   prtool radar <vla|llm|agentic> [--days 14]   （领域追踪：抓取并按规则排序；--posts 只看文章与新模型，--prompt 打印精选提示词）
+//   prtool topic "一句话" [--revise <方向>]        （一句话新建或修改追踪方向，会调用 Codex，不保存）
+//   prtool organize <文献库目录>                （自动归类试运行，只打印方案）
 //   prtool models
 //   prtool ask "问题" [--model m] [--effort e]
 //   prtool chat <论文目录> "问题" ["追问" …] [--model m] [--effort e]   （和 app 里的论文对话同样的提示词，检查引文能否定位）

@@ -126,7 +126,7 @@ public final class CodexAppServer: @unchecked Sendable {
         Self.registry.with { $0[pid] = p }
 
         let result = try await request("initialize", [
-            "clientInfo": ["name": "paper_reader", "title": "Paper Reader", "version": "1.0.0"],
+            "clientInfo": ["name": "paper_reader", "title": "XYZ PaperReader", "version": "1.0.0"],
             "capabilities": ["experimentalApi": false, "requestAttestation": false],
         ], timeout: 60)
         if let r = result as? JSON { userAgent = r["userAgent"] as? String ?? "" }
@@ -283,7 +283,7 @@ public final class CodexAppServer: @unchecked Sendable {
         case "mcpServer/elicitation/request":
             result = ["action": "decline"]
         default:
-            try? send(["id": id, "error": ["code": -32601, "message": "not supported by Paper Reader"]])
+            try? send(["id": id, "error": ["code": -32601, "message": "not supported by XYZ PaperReader"]])
             return
         }
         try? send(["id": id, "result": result])

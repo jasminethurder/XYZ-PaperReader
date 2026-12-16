@@ -28,9 +28,9 @@ public enum SyncError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .newerFormat: return "同步文件夹是更新版本的 Paper Reader 建的，请先更新这台 Mac 上的应用"
+        case .newerFormat: return "同步文件夹是更新版本的 XYZ PaperReader 建的，请先更新这台 Mac 上的应用"
         case .folderUnavailable(let why): return "同步文件夹用不了：\(why)"
-        case .noPermission: return "macOS 没有允许 Paper Reader 访问同步文件夹。请在「系统设置 → 隐私与安全性 → 文件与文件夹」里允许 Paper Reader 访问这个位置（默认是 iCloud 云盘），再点「立即同步」"
+        case .noPermission: return "macOS 没有允许 XYZ PaperReader 访问同步文件夹。请在「系统设置 → 隐私与安全性 → 文件与文件夹」里允许 XYZ PaperReader 访问这个位置（默认是 iCloud 云盘），再点「立即同步」"
         case .libraryUnavailable: return "文献库现在读不到，同步已暂停"
         case .libraryLooksEmpty(let n): return "文献库里原来的 \(n) 篇论文都不见了，为安全起见同步已暂停"
         case .busy: return "上一轮同步还没结束"
@@ -59,6 +59,7 @@ public struct SyncFolder: Sendable {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
     }
     public static var iCloudDriveAvailable: Bool { FileManager.default.isDirectory(iCloudDrive) }
+    /// 软件改过名，这个文件夹名不跟着改：已经在同步的几台 Mac 要继续用同一个文件夹
     public static var defaultRoot: URL { iCloudDrive.appendingPathComponent("Paper Reader", isDirectory: true) }
 
     /// 同步文件夹和文献库不能互相套着放
@@ -112,7 +113,7 @@ public struct SyncFolder: Sendable {
         } else if !fm.fileExists(atPath: formatURL.path) {
             let data = (try? JSONEncoder().encode(Format(format: Self.formatVersion, app: "Paper Reader"))) ?? Data()
             try? Self.write(data, to: formatURL)
-            let note = "这个文件夹由 Paper Reader 用来在多台 Mac 之间同步文献库。\n请不要手动修改或删除里面的文件；不想再同步时，在每台 Mac 的「设置 → 同步」里关掉即可。\n这里只有论文的条目、标签、笔记、标注、对话、译文文字这些小文件，原文 PDF 不在这里。\n"
+            let note = "这个文件夹由 XYZ PaperReader 用来在多台 Mac 之间同步文献库。\n请不要手动修改或删除里面的文件；不想再同步时，在每台 Mac 的「设置 → 同步」里关掉即可。\n这里只有论文的条目、标签、笔记、标注、对话、译文文字这些小文件，原文 PDF 不在这里。\n"
             try? Self.write(Data(note.utf8), to: root.appendingPathComponent("说明.txt"))
         }
     }

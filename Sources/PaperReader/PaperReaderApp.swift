@@ -8,7 +8,7 @@ struct PaperReaderApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("Paper Reader", id: "main") {
+        Window("XYZ PaperReader", id: "main") {
             ContentView()
                 // 换界面风格时重建，所有颜色和字体一起换
                 .id(model.settings.look)
@@ -131,7 +131,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .help) {
             Button("快捷键一览") { ShortcutsPanel.show() }
                 .keyboardShortcut("/", modifiers: .command)
-            Link("项目主页", destination: URL(string: "https://github.com/jasminethurder/paper-reader")!)
+            Link("项目主页", destination: URL(string: "https://github.com/jasminethurder/XYZ-PaperReader")!)
         }
         CommandGroup(replacing: .newItem) {
             Button("添加论文…") {

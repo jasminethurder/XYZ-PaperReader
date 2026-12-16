@@ -44,7 +44,7 @@ public enum AnnotatedPDF {
         }
         a.color = color(item.colorHex, alpha: item.kind == .highlight ? 0.5 : 1)
         a.contents = item.note.isEmpty ? nil : item.note
-        a.userName = "Paper Reader"
+        a.userName = "XYZ PaperReader"
         a.modificationDate = item.createdAt
         return a
     }

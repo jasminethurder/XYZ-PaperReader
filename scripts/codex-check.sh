@@ -36,7 +36,7 @@ swift build --product PaperReader 2>&1 | grep -E "error|Build complete" || true
 BIN="$(swift build --product PaperReader --show-bin-path)/PaperReader"
 [ -x "$BIN" ] || { echo "✘ 没有编译出 $BIN"; exit 1; }
 
-APP="$WORK/app/Paper Reader Codex Check.app"
+APP="$WORK/app/XYZ PaperReader Codex Check.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/PaperReader"
 cp -R "$ROOT/Resources/web" "$APP/Contents/Resources/web"
@@ -45,7 +45,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleName</key><string>Paper Reader Codex Check</string>
+  <key>CFBundleName</key><string>XYZ PaperReader Codex Check</string>
   <key>CFBundleExecutable</key><string>PaperReader</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.0.0</string>

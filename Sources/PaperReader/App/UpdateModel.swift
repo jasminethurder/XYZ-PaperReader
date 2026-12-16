@@ -148,7 +148,7 @@ struct UpdateSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             if let r = u.release {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Paper Reader \(r.version)").font(.system(size: 17, weight: .semibold))
+                    Text("XYZ PaperReader \(r.version)").font(.system(size: 17, weight: .semibold))
                     Text(subtitle(r)).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
                 ScrollView {

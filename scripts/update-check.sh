@@ -53,9 +53,9 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1
 
 # 假的新版本：打开后在应用旁边写一行 opened.txt 就退出
 FEED="$WORK/feed"
-NEW="$FEED/src/Paper Reader Update Check.app"
+NEW="$FEED/src/XYZ PaperReader Update Check.app"   # 和现在的应用文件名不同：软件改过名，旧文件名的也要能更新
 mkdir -p "$NEW/Contents/MacOS"
-sed -e 's|<string>0.0.0</string>|<string>9.9.9</string>|' "$APP/Contents/Info.plist" > "$NEW/Contents/Info.plist"
+sed -e 's|<string>0.0.0</string>|<string>9.9.9</string>|' -e 's|Paper Reader Update Check|XYZ PaperReader Update Check|' "$APP/Contents/Info.plist" > "$NEW/Contents/Info.plist"
 cat > "$FEED/stub.c" <<C
 #include <stdio.h>
 int main(void) { FILE *f = fopen("$OUT/opened.txt", "a"); if (f) { fputs("9.9.9\\n", f); fclose(f); } return 0; }
@@ -66,7 +66,7 @@ ZIP="$FEED/PaperReader-9.9.9-macOS-universal.zip"
 ditto -c -k --sequesterRsrc --keepParent "$NEW" "$ZIP"
 cat > "$FEED/latest.json" <<JSON
 {"tag_name": "v9.9.9", "draft": false, "prerelease": false, "published_at": "2026-12-16T00:00:00Z",
- "html_url": "https://github.com/jasminethurder/paper-reader/releases/tag/v9.9.9",
+ "html_url": "https://github.com/jasminethurder/XYZ-PaperReader/releases/tag/v9.9.9",
  "body": "## 新功能\n\n- **一键更新**：有新版本时点一下就能换上，不用再去下载。\n- 另一条说明，写得长一点，看看换行之后左边是不是对齐的，所以这里要多写几个字才够两行。\n\n## 修复\n\n- 修了一个问题",
  "assets": [{"name": "$(basename "$ZIP")", "state": "uploaded", "size": $(stat -f %z "$ZIP"),
    "digest": "sha256:$(shasum -a 256 "$ZIP" | cut -d' ' -f1)", "browser_download_url": "file://$ZIP"}]}

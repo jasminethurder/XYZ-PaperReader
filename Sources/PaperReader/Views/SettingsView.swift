@@ -159,7 +159,7 @@ struct SyncSettings: View {
                 Text("默认放在 iCloud 云盘里，也可以换成别的会自动同步的文件夹（比如其他网盘）。每台 Mac 都要选同一个文件夹。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 if AppPaths.isPrivacyProtected(folder) {
-                    Label("第一次访问这个位置时，macOS 会询问是否允许 Paper Reader 访问（iCloud 云盘、文稿、桌面等都是这样）。本应用未经 Apple 签名，更新后可能要再允许一次。", systemImage: "lock.shield")
+                    Label("第一次访问这个位置时，macOS 会询问是否允许 XYZ PaperReader 访问（iCloud 云盘、文稿、桌面等都是这样）。本应用未经 Apple 签名，更新后可能要再允许一次。", systemImage: "lock.shield")
                         .font(.system(size: 11)).foregroundStyle(.orange)
                 }
                 if !isDefault {

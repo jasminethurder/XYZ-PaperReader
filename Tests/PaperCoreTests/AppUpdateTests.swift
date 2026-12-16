@@ -15,10 +15,10 @@ struct AppUpdateTests {
     private func reply(tag: String = "v1.3.0", name: String = "PaperReader-1.3.0-macOS-universal.zip", url: String? = nil, digest: String? = "sha256:" + String(repeating: "Ab", count: 32),
                        draft: Bool = false, pre: Bool = false, body: String = "") throws -> Data {
         var asset: [String: Any] = ["name": name, "size": 1000, "state": "uploaded",
-                                    "browser_download_url": url ?? "https://github.com/jasminethurder/paper-reader/releases/download/v1.3.0/\(name)"]
+                                    "browser_download_url": url ?? "https://github.com/jasminethurder/XYZ-PaperReader/releases/download/v1.3.0/\(name)"]
         if let digest { asset["digest"] = digest }
         return try JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": pre, "body": body, "published_at": "2026-12-16T01:02:03Z",
-                                                           "html_url": "https://github.com/jasminethurder/paper-reader/releases/tag/\(tag)", "assets": [asset]])
+                                                           "html_url": "https://github.com/jasminethurder/XYZ-PaperReader/releases/tag/\(tag)", "assets": [asset]])
     }
 
     @Test("版本号按数字比，不按字符串比")
@@ -37,12 +37,12 @@ struct AppUpdateTests {
         // 仓库改名之后，GitHub 的答复里是新名字的地址
         let renamed = try #require(try AppUpdate.parse(reply(name: "New-Name-1.3.0-macOS-universal.zip", url: "https://github.com/jasminethurder/New-Name/releases/download/v1.3.0/New-Name-1.3.0-macOS-universal.zip")))
         #expect(renamed.asset.path.hasPrefix("/jasminethurder/New-Name/"))
-        let bad: [Data] = [try reply(url: "https://github.com/someone-else/paper-reader/releases/download/v1.3.0/PaperReader-1.3.0-macOS-universal.zip"),
-                           try reply(url: "https://github.com/jasminethurder.evil/paper-reader/releases/download/v1.3.0/PaperReader-1.3.0-macOS-universal.zip"),
+        let bad: [Data] = [try reply(url: "https://github.com/someone-else/XYZ-PaperReader/releases/download/v1.3.0/PaperReader-1.3.0-macOS-universal.zip"),
+                           try reply(url: "https://github.com/jasminethurder.evil/XYZ-PaperReader/releases/download/v1.3.0/PaperReader-1.3.0-macOS-universal.zip"),
                            try reply(digest: nil), try reply(digest: "sha256:123"), try reply(name: "source.zip"),
                            try reply(url: "https://example.com/PaperReader-1.3.0-macOS-universal.zip"),
-                           try reply(url: "http://github.com/jasminethurder/paper-reader/releases/download/v1.3.0/a.zip"),
-                           try reply(url: "https://github.com/jasminethurder/paper-reader/releases/download/../../../other/a.zip")]
+                           try reply(url: "http://github.com/jasminethurder/XYZ-PaperReader/releases/download/v1.3.0/a.zip"),
+                           try reply(url: "https://github.com/jasminethurder/XYZ-PaperReader/releases/download/../../../other/a.zip")]
         for d in bad { #expect(throws: AppUpdate.UpdateError.noAsset("1.3.0")) { try AppUpdate.parse(d) } }
         #expect(throws: AppUpdate.UpdateError.badReply) { try AppUpdate.parse(Data("<html>".utf8)) }
     }

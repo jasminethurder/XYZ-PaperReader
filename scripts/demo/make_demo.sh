@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 DEMO="$ROOT/scripts/demo"
 OUT="$ROOT/build/demo"                 # build/ 已在 .gitignore 里
-APP="$OUT/app/Paper Reader.app"
+APP="$OUT/app/XYZ PaperReader.app"
 BIN="$OUT/bin"
 HOME_DIR="$OUT/home"                    # 演示版用的独立主目录（设置、文献库都在这里）
 # import 同时录下导入和翻译，合成时剪成两段；它要在其他用到中文 PDF 的场景之前录
@@ -43,13 +43,13 @@ app() {
   cp "$bin" "$APP/Contents/MacOS/PaperReader"
   rsync -a --delete Resources/web/ "$APP/Contents/Resources/web/"
   cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-  # 独立的 Bundle ID，不影响平常用的 Paper Reader
+  # 独立的 Bundle ID，不影响平常用的 XYZ PaperReader
   cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Paper Reader</string>
+  <key>CFBundleName</key><string>XYZ PaperReader</string>
   <key>CFBundleIdentifier</key><string>app.paperreader.demo</string>
   <key>CFBundleExecutable</key><string>PaperReader</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

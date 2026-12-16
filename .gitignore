@@ -4,3 +4,7 @@ output/
 .DS_Store
 .swiftpm/
 *.xcodeproj/
+xcuserdata/
+DerivedData/
+*.log
+*.profraw

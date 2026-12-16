@@ -1,5 +1,5 @@
 #!/bin/bash
-# 构建 Paper Reader.app
+# 构建 XYZ PaperReader.app
 #   ./scripts/build_app.sh            # Release，本机架构
 #   ./scripts/build_app.sh universal  # 同时包含 Apple Silicon 与 Intel
 set -euo pipefail
@@ -7,7 +7,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 MODE="${1:-native}"
-APP_NAME="Paper Reader"
+APP_NAME="XYZ PaperReader"
+# 软件改过名，Bundle ID 不能改：设置、系统授权和一键更新都认它
 BUNDLE_ID="app.paperreader.mac"
 VERSION="1.3.0"
 OUT="$ROOT/build"

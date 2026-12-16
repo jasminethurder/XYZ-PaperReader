@@ -38,7 +38,7 @@ BIN="$(swift build --product PaperReader --show-bin-path)/PaperReader"
 [ -x "$BIN" ] || { echo "✘ 没有编译出 $BIN"; exit 1; }
 
 # 单独的应用包：自己的偏好设置域（不和平常的 App 混在一起），不在程序坞里出现，启动时不抢到前台
-APP="$WORK/app/Paper Reader Sync Check.app"
+APP="$WORK/app/XYZ PaperReader Sync Check.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/PaperReader"
 cp -R "$ROOT/Resources/web" "$APP/Contents/Resources/web"
@@ -47,7 +47,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleName</key><string>Paper Reader Sync Check</string>
+  <key>CFBundleName</key><string>XYZ PaperReader Sync Check</string>
   <key>CFBundleExecutable</key><string>PaperReader</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.0.0</string>

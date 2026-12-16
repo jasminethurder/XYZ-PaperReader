@@ -7,7 +7,7 @@ import Foundation
 /// 下载的文件和 GitHub 给出的大小、SHA-256 一致；解压出来确实是这个应用、版本对得上、签名没有损坏。
 /// 哪一样不对都不会动现在的应用。替换由一个小脚本在应用退出之后做，换不成就把旧的放回去。
 public enum AppUpdate {
-    public static let repository = "jasminethurder/paper-reader"
+    public static let repository = "jasminethurder/XYZ-PaperReader"
     public static let latestURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     public static let releasesPage = URL(string: "https://github.com/\(repository)/releases/latest")!
 
@@ -181,7 +181,7 @@ public enum AppUpdate {
     /// 现在这个应用能不能就地替换；不能时返回给用户看的原因
     public static func obstacle(for app: URL, fm: FileManager = .default) -> String? {
         if app.path.contains("/AppTranslocation/") {
-            return "应用是从下载的位置直接打开的，macOS 不让它更新自己。先退出，把 Paper Reader 拖进「应用程序」再打开"
+            return "应用是从下载的位置直接打开的，macOS 不让它更新自己。先退出，把 XYZ PaperReader 拖进「应用程序」再打开"
         }
         guard app.pathExtension == "app" else { return "现在运行的不是打包好的应用，不能自动更新" }
         guard fm.isWritableFile(atPath: app.deletingLastPathComponent().path), fm.isWritableFile(atPath: app.path) else {
