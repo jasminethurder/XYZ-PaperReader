@@ -9,7 +9,7 @@ cd "$ROOT"
 MODE="${1:-native}"
 APP_NAME="Paper Reader"
 BUNDLE_ID="app.paperreader.mac"
-VERSION="1.2.0"
+VERSION="1.3.0"
 OUT="$ROOT/build"
 APP="$OUT/$APP_NAME.app"
 

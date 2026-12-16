@@ -103,6 +103,7 @@ struct GeneralSettings: View {
                     ForEach(PDFTheme.allCases) { Text($0.label).tag($0) }
                 }
             }
+            UpdateSettingsSection()
         }
         .formStyle(.grouped)
     }

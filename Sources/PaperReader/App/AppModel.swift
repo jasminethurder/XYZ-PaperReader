@@ -316,6 +316,7 @@ final class AppModel {
     @ObservationIgnored var annotationStores: [String: AnnotationStore] = [:]
     /// 这次启动里已经自动开始下载过原文的论文（失败了不反复重试）
     @ObservationIgnored var autoDownloaded: Set<String> = []
+    let updater = UpdateModel()
     @ObservationIgnored private var writeFailObserver: NSObjectProtocol?
     @ObservationIgnored private var lastWriteError: (String, Date)?
 
@@ -336,6 +337,7 @@ final class AppModel {
         }
         radar.app = self
         sync.app = self
+        updater.app = self
         // 文献库在后台加载：访问受保护文件夹时 macOS 可能弹窗授权，不能阻塞界面
         Task {
             await reloadLibrary()
@@ -367,6 +369,8 @@ final class AppModel {
         // “自动”模式要读终端里的 HTTPS_PROXY，环境捕获完成后再配置一次
         HTTPClient.shared.configure(mode: settings.proxyMode, custom: settings.customProxy)
         toolchain = TeXToolchain.detect()
+        // 代理配置好之后再联网看有没有新版本
+        updater.launched()
         // 后台检查中文排版环境（有 TeX 时）
         if toolchain.hasAny { await runCJKCheck(force: false) }
     }

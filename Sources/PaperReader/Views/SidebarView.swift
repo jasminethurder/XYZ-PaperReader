@@ -241,6 +241,7 @@ struct SidebarFooter: View {
                 .help("任务中心")
                 .popover(isPresented: $showJobs, arrowEdge: .trailing) { JobsPopover().environment(model) }
             }
+            UpdateFooterRow()
             HStack(spacing: 6) {
                 Circle().fill(statusColor).frame(width: 7, height: 7)
                 Text(statusText).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)

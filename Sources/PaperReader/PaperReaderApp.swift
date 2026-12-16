@@ -17,6 +17,7 @@ struct PaperReaderApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.checkClipboard()
                     model.checkCodexUpdate()
+                    model.updater.checkIfDue()
                 }
                 .onAppear { appDelegate.model = model }
         }
@@ -106,6 +107,13 @@ struct AppCommands: Commands {
     }
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("检查更新…") {
+                openWindow(id: "main")
+                if model.updater.release != nil { model.updater.showSheet = true } else { model.updater.check(manual: true) }
+            }
+            .disabled(model.updater.busy)
+        }
         CommandGroup(after: .textEditing) {
             Button("快速查找…") { quickOpen() }
                 .keyboardShortcut("k", modifiers: .command)

@@ -12,6 +12,7 @@ import PDFKit
 //   prtool paragraphs <论文目录>               （段落地图：原文 / 译文 PDF 里每一段覆盖的文字）
 //   prtool refs <pdf>                         （引用链接 → 参考文献条目）
 //   prtool venue <arXiv 编号…> [--openreview]    （查出处：备注 / 期刊引用 + OpenAlex、Crossref，只用公开编号）
+//   prtool update [--current 1.1.0] [--download]   （查 GitHub 上的最新版本；--download 下载并检查，不安装）
 //   prtool models
 //   prtool ask "问题" [--model m] [--effort e]
 //   prtool chat <论文目录> "问题" ["追问" …] [--model m] [--effort e]   （和 app 里的论文对话同样的提示词，检查引文能否定位）
@@ -469,6 +470,19 @@ case "organize":
         print(String(format: "\n用时 %.0f 秒", Date().timeIntervalSince(t0)))
     }
 
+case "update":
+    let current = option("--current") ?? "0"
+    guard let r = try await AppUpdate.latest() else { print("没有正式发布的版本"); exit(0) }
+    print("最新版本 \(r.version)，比 \(current) \(AppUpdate.isNewer(r.version, than: current) ? "新" : "不新")；\(r.size) 字节；sha256 \(r.sha256.prefix(12))…")
+    print(r.notes.prefix(300))
+    if args.contains("--download") {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("prtool-update-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let t0 = Date()
+        let app = try await AppUpdate.prepare(r, bundleId: "app.paperreader.mac", in: work)
+        print(String(format: "下载、校验、解压、验签都通过，%.1f 秒：%@", Date().timeIntervalSince(t0), app.lastPathComponent))
+    }
 case "models":
     let models = try await CodexService.shared.listModels()
     for m in models { print("\(m.id)\t\(m.displayName)\t默认=\(m.isDefault)\t强度=\(m.efforts.joined(separator: ","))（默认 \(m.defaultEffort)）") }

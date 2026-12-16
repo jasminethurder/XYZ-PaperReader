@@ -8,7 +8,7 @@ A native macOS paper reader: paste an arXiv link, get a Chinese PDF that keeps t
 
 [简体中文](README.md) · **English**
 
-[**Download 1.2.0**](https://github.com/jasminethurder/paper-reader/releases/latest) · [What's new](#whats-new-in-120) · [Demo](#demo) · [Install](#install) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source)
+[**Download 1.3.0**](https://github.com/jasminethurder/paper-reader/releases/latest) · [What's new](#whats-new-in-130) · [Demo](#demo) · [Install](#install) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source)
 
 </div>
 
@@ -24,19 +24,15 @@ A native macOS paper reader: paste an arXiv link, get a Chinese PDF that keeps t
 
 Written in SwiftUI and PDFKit. Translation, close reading and chat call models through the Codex installed on your Mac, using your own ChatGPT / Codex subscription. Papers, translations, notes and annotations live in a folder you choose, one subfolder per paper.
 
-## What's new in 1.2.0
+## What's new in 1.3.0
 
-- **Desk, shelf and star map**: when no paper is open, the right side shows one of three pages. The desk has mountains that follow the time of day and the papers you are in the middle of; on the shelf every paper has its own cover, and opening a paper opens the book; the star map draws who cites whom in your library.
-- **Paper-and-ink look** (纸墨): warm paper white, serif titles, indigo and cinnabar, in light and dark. You can switch back to system colors (系统原色), and tone down or turn off the motion.
-- **Publication details**: the conference or journal, year, CCF rank and citation count of each paper; group and filter by them.
-- **Quick search, ⌘K**: find papers by title, author or pinyin, and search the text, translations, notes and chats of the whole library; opening a result jumps to that sentence.
-- **Look things up while reading**: a toolbar appears when you select text; press V or ⌥-click a paragraph to see it in the other language; hover over a citation to see the reference.
-- **Tabs**: switch between papers with each one's position, mode and zoom kept, and restored after a restart.
-- **Paper chat**: key facts in an answer carry their source, and a click jumps to that paragraph; each paper can have several conversations, and questions can be edited and sent again.
-- **Annotations and citations**: undo, filter, and export an annotated PDF; copy GB/T 7714, APA or BibTeX, with published papers cited by venue.
-- **When the arXiv API refuses requests**, the app switches to OpenAlex and arXiv's official RSS, then back again.
+- **One-click updates**: the app checks for a new version once a day; one click downloads it, replaces the app and reopens it. This starts with 1.3.0, so older versions need to be replaced by hand one last time.
+- **Sync between Macs**: papers, folders, tags, reading positions, notes, annotations, chats, summaries and translation text sync through iCloud Drive or any other synced folder. Off by default; turn it on in Settings → 同步 (Sync).
+- **Research directions from one sentence**: write what you care about and what you don't, and Codex fills in the keywords, arXiv categories and sources. Existing directions can be changed the same way. Nothing is saved until you confirm.
+- **One-click venue lookup** for the whole library. Papers already looked up are marked and skipped by default, and newly added arXiv papers go through all sources automatically.
+- **One-click Codex check**: finds the Codex installations on this Mac and says what is missing and how to fix it, including when Codex is installed but not logged in.
 
-It also fixes a number of problems in 1.1.0: for example, focus reading (专注阅读) did nothing on macOS 27.2, and side-by-side scrolling lost alignment after long reference lists. The full list and upgrade notes are in [Release 1.2.0](https://github.com/jasminethurder/paper-reader/releases/tag/v1.2.0) (in Chinese); earlier versions are under [Releases](https://github.com/jasminethurder/paper-reader/releases).
+It also fixes papers that failed to recompile, stray "px" text in Chinese PDFs, and new models not showing up after a Codex update. The full list and upgrade notes are in [Release 1.3.0](https://github.com/jasminethurder/paper-reader/releases/tag/v1.3.0) (in Chinese); earlier versions are under [Releases](https://github.com/jasminethurder/paper-reader/releases).
 
 ## Demo
 
@@ -144,10 +140,12 @@ The mountains on the desk follow the clock, and dark mode uses the same paper-an
 
 ## Install
 
-1. Download `PaperReader-1.2.0-macOS-universal.zip` from [Releases](https://github.com/jasminethurder/paper-reader/releases/latest), unzip it and drag `Paper Reader.app` into Applications. It runs on Apple Silicon and Intel and needs macOS 14 or later.
+1. Download `PaperReader-1.3.0-macOS-universal.zip` from [Releases](https://github.com/jasminethurder/paper-reader/releases/latest), unzip it and drag `Paper Reader.app` into Applications. It runs on Apple Silicon and Intel and needs macOS 14 or later.
 2. The app is not notarized by Apple, so macOS blocks it on first launch. Run `xattr -dr com.apple.quarantine "/Applications/Paper Reader.app"` in Terminal, or double-click the app once and then click "Open Anyway" at the bottom of System Settings → Privacy & Security.
 3. Install and log in to Codex: `npm install -g @openai/codex && codex login`. The ChatGPT desktop app's own codex works too. Without Codex you can still import, read and organize papers, but not translate, summarize or chat.
 4. (Recommended) Install TeX for Chinese PDFs: `brew install --cask mactex-no-gui`, or install Tectonic with one click in the app under Settings → 排版 (Typesetting). Without TeX, only the paragraph-by-paragraph bilingual web view is generated.
+
+When a new version is out, 更新 (Update) appears at the bottom of the sidebar; one click installs it. You can also use Paper Reader → 检查更新… (Check for updates) in the menu bar. Only the GitHub release page is queried, and the daily check can be turned off in Settings → 通用 (General).
 
 The app reads `PATH` and `HTTPS_PROXY` from your login shell, so a codex installed through nvm and a proxy configured in your terminal both work.
 
@@ -208,7 +206,7 @@ When no paper is open, the right side shows one of three pages; ⌥⌘1 – ⌥�
 
 - AI close reading (contributions, method, experiments, limitations, terminology, reading tips), streamed as it is written
 - Paper chat: models and reasoning effort come from Codex's model list, and web search is available; select text in the PDF and press A, or right-click and choose "Ask Codex". Key facts in an answer carry their source: click one to jump to the sentence in the PDF (or to the matching translated paragraph when you are reading the Chinese PDF). Quotes that cannot be found in the original are marked so you can check them. Each paper can have several conversations, questions can be edited and sent again (the original conversation is kept), answers can be regenerated with another model, and the usage of each turn is shown
-- Research radar (领域追踪): keep the research directions you follow in the sidebar (three by default: embodied / agentic robotics, VLA / world action models, frontier LLMs; keywords, arXiv categories and feeds are all editable). 搜索近期精选 (Find recent picks) collects recent work from arXiv, Hugging Face daily papers (with upvotes), official blog RSS feeds, new models from HF organizations (DeepSeek, Kimi, Qwen, …) and news pages without RSS (such as Anthropic's, dated via the sitemap); Codex picks what is worth reading and writes a Chinese title, a one-line summary and why it is recommended (optionally searching the web for new model releases). Without Codex, items are ranked by keywords, popularity and recency. Each item can be added to the library, added and translated, saved for later, or dismissed (never recommended again). A topic overview (领域综述) uses the papers on that topic in your library plus the recent picks to map out the main approaches, latest progress, your reading coverage and what to read next
+- Research radar (领域追踪): keep the research directions you follow in the sidebar (three by default: embodied / agentic robotics, VLA / world action models, frontier LLMs; keywords, arXiv categories and feeds are all editable). To add or change a direction you can write just one sentence: Codex fills in the fields, new sources are checked, and nothing is saved until you confirm. 搜索近期精选 (Find recent picks) collects recent work from arXiv, Hugging Face daily papers (with upvotes), official blog RSS feeds, new models from HF organizations (DeepSeek, Kimi, Qwen, …) and news pages without RSS (such as Anthropic's, dated via the sitemap); Codex picks what is worth reading and writes a Chinese title, a one-line summary and why it is recommended (optionally searching the web for new model releases). Without Codex, items are ranked by keywords, popularity and recency. Each item can be added to the library, added and translated, saved for later, or dismissed (never recommended again). A topic overview (领域综述) uses the papers on that topic in your library plus the recent picks to map out the main approaches, latest progress, your reading coverage and what to read next
 
 </details>
 
@@ -220,11 +218,16 @@ When no paper is open, the right side shows one of three pages; ⌥⌘1 – ⌥�
 - Auto-organize (自动归类): Codex suggests a folder for each unfiled (or selected) paper from its title and abstract, preferring existing folders. You can state how you want them split, then preview and edit the plan; nothing changes until you click 应用 (Apply), and it can be undone in one step
 - Library management: tags, reading status, stars, ratings, search, arXiv search, local PDF import, clipboard detection; papers whose download did not finish last time can be resumed at launch
 - Publication details: shows the conference or journal each paper appeared in, the year and its CCF rank (the 7th edition of 2026; Findings, workshop and short papers outside the main track are not ranked). The info panel adds the full name, volume / issue / pages, citation count and the publication page, and everything can be edited by hand. Preprints show the year as before
-  - The app first looks at the arXiv comments and the paper's first page, on your Mac; then it asks [OpenAlex](https://openalex.org) by arXiv number, and for older papers still without a result asks [Crossref](https://www.crossref.org) by title and first author. No account or email is sent, and it can be turned off in Settings → 通用 (General)
-  - Papers imported from local files are never looked up automatically: only after you click 重新查询 (Look up again) and confirm are the title and first author sent to Crossref and OpenReview. OpenReview is otherwise not used, only when you click 重新查询
+  - The app first looks at the arXiv comments and the paper's first page, on your Mac; then it asks [OpenAlex](https://openalex.org) by arXiv number, and for newly added arXiv papers without a result asks [Crossref](https://www.crossref.org) and [OpenReview](https://openreview.net) by title and first author. No account or email is sent, and it can be turned off in Settings → 通用 (General)
+  - One-click lookup covers papers not looked up yet, papers still without a venue, or all of them. It is in the context menu, the 论文 (Paper) menu, ⌘K and Settings → 通用. Venues you set by hand are never overwritten
+  - Local papers without an arXiv number or DOI are never looked up automatically and are left out of the one-click lookup: only after you click 重新查询 (Look up again) on a paper and confirm are its title and first author sent to Crossref and OpenReview
   - The result can be incomplete or wrong; check the conference or journal site before relying on it for submissions or evaluations
 - Copy citations: GB/T 7714, APA and BibTeX, for one or several papers at once; published papers are cited by venue, and the arXiv version is available too
 - List filters (year, venue, CCF rank, published or not, reading status, translated or not, rating, starred); a search plus filters can be saved as a smart collection in the sidebar
+- Sync between Macs (Settings → 同步, off by default): every Mac keeps its own full library, and the sync folder (iCloud Drive by default) holds only small exchange files
+  - Synced: entries, folders, tags, ratings, reading state and position, notes, annotations, chats, summaries, glossary and translation text. Opening an arXiv paper on another Mac downloads the same version of the original, and the Chinese PDF can be typeset there from the synced text without translating again
+  - Not synced: local PDFs you imported, translated Chinese PDFs, settings and the Codex login
+  - If the same note was edited on two Macs, the newer one wins and the other is kept in the paper's 冲突副本 folder. Deletions sync too, and go to the Trash on the other Mac. Sync is not a backup, and the library itself should not be placed in a cloud folder
 
 </details>
 

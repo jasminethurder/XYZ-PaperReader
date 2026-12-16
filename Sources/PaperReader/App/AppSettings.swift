@@ -11,6 +11,8 @@ struct AppSettings: Codable, Equatable {
     var autoSummarize: Bool = true
     var autoSummaryKind: String = "brief"   // brief / detailed / both
     var watchClipboard: Bool = true
+    /// 每天自动看一次有没有新版本（只提示，不自动安装）
+    var autoCheckUpdates: Bool = true
     /// 自动联网查询 arXiv 论文的会议 / 期刊和被引次数
     var lookupVenues: Bool = true
 
@@ -115,6 +117,7 @@ struct AppSettings: Codable, Equatable {
         autoSummarize = v(.autoSummarize, d.autoSummarize)
         autoSummaryKind = v(.autoSummaryKind, d.autoSummaryKind)
         watchClipboard = v(.watchClipboard, d.watchClipboard)
+        autoCheckUpdates = v(.autoCheckUpdates, d.autoCheckUpdates)
         lookupVenues = v(.lookupVenues, d.lookupVenues)
         codexPath = v(.codexPath, d.codexPath)
         chatModel = v(.chatModel, d.chatModel)
