@@ -81,7 +81,45 @@ public enum LatexInjector {
     static let pdftexOption = try! NSRegularExpression(pattern: #"(\\(?:usepackage|documentclass|RequirePackage|PassOptionsToPackage)\s*\[[^\]]*?)\bpdftex\b,?"#)
 
     /// 注入内容的版本（改动注入方式时加一，让“原文编译检查”的缓存失效）
-    public static let version = 3
+    public static let version = 4
+
+    private static let pxNumber = #"[-+]?\s*(?:\d+\.?\d*|\.\d+)"#
+    /// 这些位置后面跟的是长度，不是正文
+    private static let pxRules: [NSRegularExpression] = {
+        let lengths = "kern|hskip|vskip|raise|lower|moveleft|moveright|parskip|parindent|baselineskip|lineskip|leftskip|rightskip"
+            + "|tabcolsep|arraycolsep|arrayrulewidth|fboxsep|fboxrule|columnsep|itemsep|parsep|topsep|partopsep|labelsep"
+            + "|abovecaptionskip|belowcaptionskip|abovedisplayskip|belowdisplayskip|textfloatsep|floatsep|intextsep|dbltextfloatsep|dblfloatsep"
+        let opt = #"(?:\[[^\]{}]*\]\s*)"#
+        let before: [(String, String)] = [
+            (#"\\(?:vspace|hspace|addvspace|enlargethispage)\*?\s*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\\\\*?\s*\[\s*"#, #"(?=\s*\])"#),
+            (#"\\(?:setlength|addtolength)\s*(?:\{\s*\\[A-Za-z@]+\s*\}|\\[A-Za-z@]+)\s*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\(?:"# + lengths + #")\s*=?\s*"#, #"(?![A-Za-z])"#),
+            // 键值：[width=100px, height=50px]、line width=1px
+            (#"[\[,{]\s*[A-Za-z][A-Za-z ]*=\s*"#, #"(?=\s*[,\]}])"#),
+            (#"\\rule\s*\[\s*"#, #"(?=\s*\])"#),
+            (#"\\rule\s*"# + opt + #"?\{\s*"#, #"(?=\s*\})"#),
+            (#"\\rule\s*"# + opt + #"?\{[^{}]*\}\s*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\raisebox\s*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\parbox\s*"# + opt + #"*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\begin\s*\{minipage\}\s*"# + opt + #"*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\resizebox\*?\s*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\resizebox\*?\s*\{[^{}]*\}\s*\{\s*"#, #"(?=\s*\})"#),
+            (#"\\(?:makebox|framebox|addlinespace)\s*\[\s*"#, #"(?=\s*\])"#),
+        ]
+        return before.map { try! NSRegularExpression(pattern: "(" + $0.0 + pxNumber + #")\s*px"# + $0.1) }
+    }()
+
+    /// XeTeX 没有 px 这个长度单位（pdfTeX 才有）：\vspace{-20px} 会报错，还把 “px” 两个字母排进正文。
+    /// 在明确是长度的位置把它换成等价的 bp（pdfTeX 里默认 1px = 1bp），正文里的 “224px” 不动
+    static func pxToBp(_ tex: String) -> String {
+        guard tex.contains("px") else { return tex }
+        var s = tex
+        for rule in pxRules {
+            s = rule.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1bp")
+        }
+        return s
+    }
 
     /// XeLaTeX 下没有 pdfTeX 的输出设置命令，但论文或宏包可能直接使用（例如 axessibility 的 accsupp 模式会设置
     /// \pdfcompresslevel、读入 glyphtounicode.tex），每处都报“未定义”，错误多到 100 个时 TeX 直接停止，只剩一页空白。
@@ -137,6 +175,7 @@ public enum LatexInjector {
             s = s.replacingOccurrences(of: #"\pdfoutput=1"#, with: "")
             s = pdftexOption.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1")
             s = s.replacingOccurrences(of: "\\usepackage[pdftex]{graphicx}", with: "\\usepackage{graphicx}")
+            s = pxToBp(s)
         }
         guard let insertAt = documentClassEnd(s) else { return s }
         let block: String

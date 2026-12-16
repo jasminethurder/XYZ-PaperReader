@@ -391,15 +391,101 @@ final class AppModel {
         cjkChecking = false
     }
 
+    // MARK: 一键检查 Codex
+
+    /// 设置里“一键检查”的结果
+    struct CodexCheck {
+        var report: CodexDoctor.Report
+        /// 应用现在用的是哪一个（真实位置）
+        var inUse: String?
+        /// 这次检查自动改了什么
+        var switched: String?
+    }
+    var codexCheck: CodexCheck?
+    var codexChecking = false
+    @ObservationIgnored private var applyingCodexPath = false
+
+    /// 换用某个 codex：写进设置，重启后台进程，重新取模型列表
+    func useCodex(_ path: String) async {
+        applyingCodexPath = true
+        settings.codexPath = path
+        applyingCodexPath = false
+        await CodexService.shared.setPathOverride(path)
+        await refreshCodex()
+        codexCheck?.inUse = await CodexService.shared.locate().map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+    }
+
+    /// 把这台 Mac 上的 codex 都找出来，看版本、能不能运行、登录了没有。
+    /// 现在连不上、别处有能用的，就直接换过去
+    func checkCodex() async {
+        guard !codexChecking else { return }
+        codexChecking = true
+        defer { codexChecking = false }
+        await ShellEnvironment.shared.load(force: true)
+        let report = await CodexDoctor.check(override: settings.codexPath)
+        await refreshCodex()
+        var check = CodexCheck(report: report)
+        let real: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        var inUse = await CodexService.shared.locate().map(real)
+        // 只是没登录的话，换一个 codex 也没用（它们共用同一份登录）
+        if !codexState.isReady, !codexNeedsLogin, let best = report.best, best.realPath != inUse {
+            await useCodex(best.path)
+            inUse = await CodexService.shared.locate().map(real)
+            if codexState.isReady { check.switched = best.path }
+        }
+        check.inUse = inUse
+        codexCheck = check
+    }
+
+    static let codexLoginHint = "还没有登录 Codex：在“终端”里运行 codex login，登录后回到这里"
+    /// 找到了 codex、也连得上，只是还没有登录
+    var codexNeedsLogin = false
+
+    /// 回到应用时看一眼：Codex 在后台更新过的话，重启它的进程、刷新模型列表。
+    /// 有翻译、总结或对话在跑时先不动，下次回到应用再看
+    func checkCodexUpdate() {
+        // 刚才还没登录：多半是去终端登录了，回来时再看一次
+        if codexNeedsLogin, codexState != .checking {
+            Task { [weak self] in
+                await self?.refreshCodex()
+                if self?.codexState.isReady == true { self?.toast("Codex 已登录，可以用了", symbol: "checkmark.seal") }
+            }
+            return
+        }
+        guard codexState.isReady, jobs.isEmpty else { return }
+        Task { [weak self] in
+            guard let self, await CodexService.shared.restartIfUpdated() else { return }
+            let old = self.codexVersion
+            let known = Set(self.models.map(\.id))
+            await self.refreshCodex()
+            guard self.codexState.isReady else { return }
+            let fresh = self.models.filter { !known.contains($0.id) }.map(\.displayName)
+            if !fresh.isEmpty {
+                self.toast("Codex 已更新，新增模型：\(fresh.prefix(3).joined(separator: "、"))", symbol: "sparkles")
+            } else if self.codexVersion != old {
+                self.toast("Codex 已更新，模型列表已刷新", symbol: "sparkles")
+            }
+        }
+    }
+
     func refreshCodex() async {
         codexState = .checking
+        // 上次是没登录：后台进程记着当时的状态，在终端登录之后要重启它才知道
+        if codexNeedsLogin { await CodexService.shared.setPathOverride(settings.codexPath) }
         guard let v = await CodexService.shared.version() else {
+            codexNeedsLogin = false
             codexState = .missing
             return
         }
         codexVersion = v
         do {
             models = try await CodexService.shared.listModels(refresh: true)
+            codexNeedsLogin = await CodexService.shared.needsLogin()
+            if codexNeedsLogin {
+                // 模型列表不登录也取得到，但翻译、总结、对话都会失败
+                codexState = .error(Self.codexLoginHint)
+                return
+            }
             codexState = .ready(v)
             pumpQueue()
             rateLimit = await CodexService.shared.rateLimit()
@@ -435,7 +521,7 @@ final class AppModel {
             ShellEnvironment.shared.setExtraPath(Self.parsePaths(settings.extraPath))
             toolchain = TeXToolchain.detect()
         }
-        if settings.codexPath != old.codexPath {
+        if settings.codexPath != old.codexPath, !applyingCodexPath {
             Task {
                 await CodexService.shared.setPathOverride(settings.codexPath)
                 await refreshCodex()

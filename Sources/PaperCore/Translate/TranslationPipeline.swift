@@ -144,6 +144,8 @@ public final class TranslationPipeline: @unchecked Sendable {
     /// 实际使用的排版设置（中文字体可能因检查结果被自动替换）
     private var typeset: TypesetOptions
     private var cjkProblems: [String] = []
+    /// 原文编译不过时，第一个引擎报的第一处错误（给用户看的，一行）
+    private var baselineFailure: String?
 
     public init(files: PaperFiles, ctx: PaperContext, config: PipelineConfig, store: LibraryStore? = nil,
                 makeTranslator: @escaping @Sendable ([GlossaryEntry]) -> UnitTranslator,
@@ -265,6 +267,52 @@ public final class TranslationPipeline: @unchecked Sendable {
             doc.units[k].translation = ok
             doc.units[k].state = .done
             reused += 1
+        }
+        return reused
+    }
+
+    /// 新的分段只比旧的多包了一对花括号（见 LatexProject.expandIncludes）：译文照样能用，把这对花括号补到同样的位置。
+    /// 左花括号后面必须紧挨着占位符，才知道在译文里该放哪儿；右花括号要么也紧挨着占位符，
+    /// 要么在原来那一段的末尾（后面只多出间距命令这类不用翻译的内容）。对不上的不动
+    static func reuseWrapped(from old: SegmentedDocument, into doc: inout SegmentedDocument) -> Int {
+        let candidates = old.units.filter { $0.state == .done && $0.translation != nil }
+        let first = try! NSRegularExpression(pattern: #"^\s*(\[\[M\d+\]\])"#)
+        let last = try! NSRegularExpression(pattern: #"(\[\[M\d+\]\])\s*$"#)
+        let layoutOnly = try! NSRegularExpression(pattern: #"^\s*\}(?:\s|\\[A-Za-z@]+\*?|[-+]?[\d.]+\s*(?:pt|in|cm|mm|em|ex|bp|sp|pc)?|[\[\]{}])*$"#)
+        var reused = 0
+        for k in doc.units.indices where doc.units[k].state != .done {
+            let f = Array(doc.units[k].source.utf8)
+            for o in candidates where o.source.utf8.count + 2 <= f.count {
+                let s = Array(o.source.utf8)
+                var i = 0
+                while i < s.count, s[i] == f[i] { i += 1 }
+                guard i < s.count, f[i] == LatexScanner.lbrace else { continue }
+                var j = i
+                while j < s.count, j + 1 < f.count, s[j] == f[j + 1] { j += 1 }
+                guard j + 1 < f.count, var t = o.translation else { continue }
+                let inner = String(decoding: f[(i + 1)..<(j + 1)], as: UTF8.self)
+                let ns = inner as NSString
+                guard let a = first.firstMatch(in: inner, range: NSRange(location: 0, length: ns.length)),
+                      let ra = t.range(of: ns.substring(with: a.range(at: 1))) else { continue }
+                if j == s.count {
+                    // 右花括号在原来那一段的末尾之后
+                    let rest = String(decoding: f[(j + 1)...], as: UTF8.self)
+                    guard layoutOnly.firstMatch(in: rest, range: NSRange(location: 0, length: (rest as NSString).length)) != nil else { continue }
+                    t.insert("{", at: ra.lowerBound)
+                    t += rest
+                } else {
+                    guard f[j + 1] == LatexScanner.rbrace, Array(f[(j + 2)...]) == Array(s[j...]),
+                          let b = last.firstMatch(in: inner, range: NSRange(location: 0, length: ns.length)),
+                          let rb = t.range(of: ns.substring(with: b.range(at: 1)), options: .backwards), ra.lowerBound <= rb.lowerBound else { continue }
+                    t.insert("}", at: rb.upperBound)
+                    t.insert("{", at: ra.lowerBound)
+                }
+                guard let ok = TranslationValidator.validate(source: doc.units[k].source, translation: t).text else { continue }
+                doc.units[k].translation = ok
+                doc.units[k].state = .done
+                reused += 1
+                break
+            }
         }
         return reused
     }
@@ -597,8 +645,17 @@ public final class TranslationPipeline: @unchecked Sendable {
                 return (engine, errors)
             }
             try? r.log.write(to: files.logsDir.appendingPathComponent("baseline-\(engine.rawValue).log"), atomically: true, encoding: .utf8)
+            if baselineFailure == nil, let first = r.errors.first?.message.components(separatedBy: "\n").first {
+                baselineFailure = "\(engine.rawValue)：\(first.prefix(160))"
+            }
         }
         return (nil, [])
+    }
+
+    /// “无法编译”的说明：带上第一处错误，方便判断是缺宏包还是源码本身的问题
+    func cannotCompileMessage(_ head: String) -> String {
+        guard let f = baselineFailure else { return head }
+        return head + "（\(f)）。完整记录在编译日志里"
     }
 
     /// 编译出了 PDF，但明显不完整（TeX 因错误太多中途停止，或页数远少于原文）时返回说明
@@ -744,7 +801,7 @@ public final class TranslationPipeline: @unchecked Sendable {
         } else if !cjkProblems.isEmpty {
             outcome.message = "中文排版环境有问题，已先生成双语对照视图：" + cjkProblems.joined(separator: "；") + "。请在 设置 → 排版 中运行“中文排版检查”查看修复方法，修好后用“仅重新编译中文 PDF”即可。"
         } else {
-            outcome.message = TeXToolchain.detect().hasAny ? "原文本身无法编译（可能依赖特殊宏包），已生成双语对照视图。" : "未检测到 TeX 环境，已生成双语对照视图。可在设置中安装 TeX 后重新编译。"
+            outcome.message = TeXToolchain.detect().hasAny ? cannotCompileMessage("原文无法编译，已生成双语对照视图") + "。" : "未检测到 TeX 环境，已生成双语对照视图。可在设置中安装 TeX 后重新编译。"
         }
         if outcome.pdf != nil, let warn = cjkProblems.last(where: { $0.contains("缺字") }) { outcome.message = warn }
 
@@ -770,9 +827,28 @@ public final class TranslationPipeline: @unchecked Sendable {
         // 回退过的单元重新尝试
         for k in doc.units.indices where doc.units[k].state == .reverted && doc.units[k].translation != nil { doc.units[k].state = .done }
         var outcome = PipelineOutcome()
-        let (engine, baseErrors) = try await baseline(doc, project: project)
-        guard let engine else {
-            throw PipelineError.aborted(cjkProblems.isEmpty ? "当前 TeX 环境无法编译这篇论文" : "中文排版环境有问题：" + cjkProblems.joined(separator: "；"))
+        var (found, baseErrors) = try await baseline(doc, project: project)
+        // 保存的分段是翻译当时整理出来的。整理源码的规则后来改进过的话，按现在的规则重新整理一遍再试，译文照旧复用
+        if found == nil, cjkProblems.isEmpty, let flat = try? project.flatten() {
+            var fresh = LatexSegmenter().segment(flat, mainName: project.mainName)
+            if fresh.render(translated: false).text != doc.render(translated: false).text {
+                let had = doc.units.filter { $0.state == .done && $0.translation != nil }.count
+                var reused = Self.reuseTranslations(from: doc, into: &fresh, plain: config.plainText)
+                if !config.plainText { reused += Self.reuseWrapped(from: doc, into: &fresh) }
+                log("按现在的规则重新整理源码后再试：译文 \(had) 段，对得上 \(reused) 段")
+                if reused >= had {
+                    baselineFailure = nil
+                    let again = try await baseline(fresh, project: project)
+                    if again.0 != nil {
+                        found = again.0
+                        baseErrors = again.1
+                        doc = fresh
+                    }
+                }
+            }
+        }
+        guard let engine = found else {
+            throw PipelineError.aborted(cjkProblems.isEmpty ? cannotCompileMessage("当前 TeX 环境无法编译这篇论文") : "中文排版环境有问题：" + cjkProblems.joined(separator: "；"))
         }
         let r = try await build(&doc, project: project, engine: engine, baselineErrors: baseErrors, fractionRange: 0.1...0.98)
         outcome.message = cjkProblems.last

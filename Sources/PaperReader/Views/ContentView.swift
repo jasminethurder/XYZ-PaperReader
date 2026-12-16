@@ -398,7 +398,7 @@ struct StatusChecklist: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             row(ok: model.codexState.isReady, checking: model.codexState == .checking,
-                title: codexTitle, hint: "需要安装 Codex CLI 并登录：npm i -g @openai/codex && codex login")
+                title: codexTitle, hint: codexHint)
             row(ok: model.toolchain.hasAny, checking: false,
                 title: model.toolchain.hasAny ? "TeX 已就绪（\(model.toolchain.available.map(\.rawValue).joined(separator: " / "))）" : "未检测到 TeX",
                 hint: "没有 TeX 时只能生成双语网页视图。可安装 MacTeX，或在设置中一键安装 Tectonic")
@@ -418,7 +418,14 @@ struct StatusChecklist: View {
         return "中文排版有问题：生成的中文 PDF 可能出现方块"
     }
 
+    var codexHint: String {
+        if model.codexNeedsLogin { return "在“终端”里运行 codex login，用你的 ChatGPT 账号登录。登录后回到这里会自动连上" }
+        if case .error = model.codexState { return "到 设置 → Codex 点“一键检查”，看是哪里出了问题" }
+        return "需要安装 Codex CLI 并登录：npm i -g @openai/codex && codex login。装好后到 设置 → Codex 点“一键检查”"
+    }
+
     var codexTitle: String {
+        if model.codexNeedsLogin { return "Codex 已安装，还没有登录" }
         switch model.codexState {
         case .checking: return "正在检查 Codex…"
         case .ready(let v): return "Codex 已连接（\(v)，\(model.models.count) 个模型可用）"

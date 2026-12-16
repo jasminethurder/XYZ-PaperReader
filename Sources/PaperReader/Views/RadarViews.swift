@@ -530,13 +530,75 @@ struct TopicEditor: View {
     @State private var keywordsText = ""
     @State private var excludesText = ""
     @State private var categoriesText = ""
+    @Environment(AppModel.self) private var model
+    static let icons = TopicDraft.icons
 
-    static let icons = ["scope", "figure.walk", "hand.raised", "sparkles", "brain", "cpu", "eye", "car", "cube", "atom",
-                        "function", "text.bubble", "waveform", "photo", "chart.xyaxis.line", "lightbulb", "flask", "globe"]
+    /// 新建方向时最上面的一栏：写一句话，由 Codex 把下面各项填好
+    @ViewBuilder
+    private var describeSection: some View {
+        @Bindable var radar = model.radar
+        Section {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $radar.draftText)
+                    .font(.system(size: 13))
+                    .frame(height: 50)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.separator))
+                    .disabled(radar.draftRunning)
+                if radar.draftText.isEmpty {
+                    Text(isNew ? "例如：我做蛋白质结构预测，关心扩散模型和 AlphaFold 之后的新方法，不关心小分子药物"
+                               : "例如：这个方向现在统一叫 RUA（robot-use agent），把名称和关键词更新一下")
+                        .font(.system(size: 13)).foregroundStyle(.tertiary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            HStack(spacing: 8) {
+                if radar.draftRunning {
+                    Button("停止") { radar.cancelDraft() }
+                    ProgressView().controlSize(.small)
+                    Text("Codex 正在整理，一般不到半分钟…").font(.system(size: 11)).foregroundStyle(.secondary)
+                } else {
+                    Button(isNew ? (radar.draftResult == nil ? "生成" : "重新生成") : "修改") {
+                        if isNew {
+                            radar.startDraft()
+                        } else {
+                            // 以窗口里现在的内容为准（可能已经手动改过还没保存）
+                            commit()
+                            radar.startDraft(revising: topic)
+                        }
+                    }
+                    .disabled(radar.draftText.trimmingCharacters(in: .whitespacesAndNewlines).count < 4 || !model.codexState.isReady)
+                    if !model.codexState.isReady {
+                        Text(model.codexNeedsLogin ? "Codex 还没有登录，先手动填写，或到 设置 → Codex 登录" : "Codex 还没有连接，先手动填写，或到 设置 → Codex 检查")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    } else if let note = radar.draftNote {
+                        Label(note, systemImage: radar.draftFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 11)).foregroundStyle(radar.draftFailed ? .orange : .green)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(isNew ? "写清楚关心什么、不关心什么，下面各项会自动填好，之后还可以改。"
+                                   : "说说想怎么改：换名称、加新术语、不再关心什么。没提到的内容不会动，改完点保存才生效。")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !isNew, !radar.draftRunning, !radar.draftChanges.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(radar.draftChanges, id: \.self) { line in
+                        Text("· " + line).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
+            }
+        } header: {
+            Text(isNew ? "用一句话描述" : "用一句话修改")
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                describeSection
                 Section {
                     TextField("名称", text: $topic.name, prompt: Text("例如：VLA / 世界动作模型"))
                     LazyVGrid(columns: Array(repeating: GridItem(.fixed(28)), count: 9), alignment: .leading, spacing: 6) {
@@ -624,19 +686,22 @@ struct TopicEditor: View {
                     Button("恢复默认设置") { load(d) }
                 }
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { model.radar.cancelDraft(); dismiss() }.keyboardShortcut(.cancelAction)
                 Button(isNew ? "添加" : "保存") {
                     commit()
                     onSave(topic)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(topic.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(topic.name.trimmingCharacters(in: .whitespaces).isEmpty || model.radar.draftRunning)
             }
             .padding(14)
         }
         .frame(width: 620, height: 680)
         .onAppear { load(topic) }
+        .onChange(of: model.radar.draftSerial) { _, _ in
+            if let t = model.radar.draftResult { load(t) }
+        }
     }
 
     var previewQuery: String? {

@@ -112,6 +112,10 @@ public struct LatexProject: Sendable {
         var out = [UInt8]()
         out.reserveCapacity(n)
         var i = 0
+        // 还没合上的可选参数，例如 \twocolumn[ … ]：记下它开始时的花括号层数
+        var braces = 0
+        var openOptional: [Int] = []
+        var afterCommand = false
         while i < n {
             let c = b[i]
             if c == LatexScanner.backslash, let (name, j) = sc.commandName(at: i) {
@@ -149,6 +153,13 @@ public struct LatexProject: Sendable {
                             out.append(contentsOf: Array("\\clearpage\n".utf8))
                             out.append(contentsOf: Array(expanded.utf8))
                             out.append(contentsOf: Array("\n\\clearpage ".utf8))
+                        } else if !openOptional.isEmpty, Self.hasBareClosingBracket(expanded) {
+                            // 在 \twocolumn[ … ] 这样的可选参数里：\input 的文件原本是参数取完之后才读的，
+                            // 里面的 ]（例如 \includegraphics[width=…]）不会提前结束参数。
+                            // 内联之后会，所以用花括号包起来
+                            out.append(LatexScanner.lbrace)
+                            out.append(contentsOf: Array(expanded.utf8))
+                            out.append(LatexScanner.rbrace)
                         } else {
                             out.append(contentsOf: Array(expanded.utf8))
                             // 文件末尾的换行与 TeX 的行为保持一致
@@ -156,16 +167,55 @@ public struct LatexProject: Sendable {
                         }
                         i = end
                         k = end
+                        afterCommand = false
                         continue
                     }
                 }
                 out.append(contentsOf: b[i..<j])
                 i = j
+                afterCommand = name.utf8.first.map(LatexScanner.isLetter) ?? false
                 continue
+            }
+            switch c {
+            case LatexScanner.lbrace:
+                braces += 1
+                afterCommand = false
+            case LatexScanner.rbrace:
+                braces -= 1
+                while let top = openOptional.last, top > braces { openOptional.removeLast() }
+                afterCommand = false
+            case LatexScanner.lbrack:
+                // 只认紧跟在命令后面的 [，正文里的 [1]、区间 [0, 1) 不算
+                if afterCommand { openOptional.append(braces) }
+                afterCommand = false
+            case LatexScanner.rbrack:
+                if openOptional.last == braces { openOptional.removeLast() }
+                afterCommand = false
+            case LatexScanner.space, LatexScanner.newline, 0x09, 0x2A:
+                break
+            default:
+                afterCommand = false
             }
             out.append(c)
             i += 1
         }
         return String(decoding: out, as: UTF8.self)
+    }
+
+    /// 文本里有没有不在花括号里的 ]（\] 不算）
+    static func hasBareClosingBracket(_ text: String) -> Bool {
+        var depth = 0
+        var escaped = false
+        for c in text.utf8 {
+            if escaped { escaped = false; continue }
+            switch c {
+            case LatexScanner.backslash: escaped = true
+            case LatexScanner.lbrace: depth += 1
+            case LatexScanner.rbrace: depth -= 1
+            case LatexScanner.rbrack where depth <= 0: return true
+            default: break
+            }
+        }
+        return false
     }
 }

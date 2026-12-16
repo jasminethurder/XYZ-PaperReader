@@ -79,7 +79,10 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
         let terms = keywords.map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !TopicMatcher.containsCJK($0) }
             .map { k -> String in
+                // 引号和括号是查询语法的一部分：关键词里带着（例如 SE(3) diffusion）会把整条查询弄坏
                 let cleaned = k.replacingOccurrences(of: "\"", with: "")
+                    .replacingOccurrences(of: "(", with: " ").replacingOccurrences(of: ")", with: " ")
+                    .split(separator: " ").joined(separator: " ")
                 return cleaned.contains(" ") || cleaned.contains("-") ? "abs:\"\(cleaned)\"" : "abs:\(cleaned)"
             }
         guard !terms.isEmpty else { return nil }

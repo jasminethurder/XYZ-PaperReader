@@ -354,6 +354,62 @@ case "graph":
     layout.settle()
     print("\(graphPapers.count) 篇，\(graph.edges.count) 条联系；提取 \(Int(layoutBegan.timeIntervalSince(graphBegan) * 1000)) ms，布局 \(Int(Date().timeIntervalSince(layoutBegan) * 1000)) ms，范围 \(Int(layout.extent))")
 
+case "topic":
+    // 一句话起草一个追踪方向（不保存）：看 Codex 给的草稿整理之后是什么样，来源核对掉了哪些
+    guard args.count >= 2 else { fail("用法：prtool topic \"一句话描述\" [--model m] [--effort low] [--no-verify]") }
+    await ShellEnvironment.shared.load()
+    if let key = option("--revise") {
+        // prtool topic "想怎么改" --revise <方向 ID 或名称> [--topics <topics.json>]：在已有方向上修改，列出改了什么
+        var pool = ResearchTopic.defaults
+        if let path = option("--topics") {
+            guard let data = FileManager.default.contents(atPath: path), let list = try? JSONDecoder().decode([ResearchTopic].self, from: data) else { fail("读不了方向配置：\(path)") }
+            pool = list
+        }
+        guard let cur = pool.first(where: { $0.id == key || $0.name == key }) else { fail("没有这个方向：\(key)") }
+        var o = CodexThreadOptions(model: option("--model"), baseInstructions: Prompts.topicReviseBase, lean: true, webSearch: false)
+        o.reasoningSummary = "none"
+        let t0 = Date()
+        let r = try await CodexService.shared.complete(Prompts.topicReviseRequest(current: cur, instruction: args[1]), options: o,
+                                                       effort: option("--effort") ?? "low", outputSchema: Prompts.topicReviseSchema, timeout: 240)
+        print(String(format: "Codex 用了 %.0f 秒，输入 %d / 输出 %d token", Date().timeIntervalSince(t0), r.inputTokens, r.outputTokens))
+        guard var t = TopicDraft.parse(r.text, description: args[1], revising: cur) else { print(r.text); fail("整理不出一个方向") }
+        let known = Set(cur.sources.map(\.id))
+        let checked = await TopicDraft.verify(t.sources.filter { !known.contains($0.id) })
+        let bad = Set(checked.dropped.map(\.id))
+        t.sources.removeAll { bad.contains($0.id) }
+        for d in checked.dropped { print("去掉（打不开）：\(d.kind.rawValue) \(d.value)") }
+        let changes = TopicDraft.changes(from: cur, to: t)
+        print(changes.isEmpty ? "没有改动" : "改了 \(changes.count) 处：")
+        for c in changes { print("  · \(c)") }
+        print("名称：\(t.name)（编号 \(t.id == cur.id ? "不变" : "变了！")）")
+        print("关注点：\(t.focus)")
+        print("关键词 \(cur.keywords.count) → \(t.keywords.count) 个，排除词 \(cur.excludes.count) → \(t.excludes.count) 个，来源 \(cur.sources.count) → \(t.sources.count) 个")
+        await CodexService.shared.shutdown()
+        exit(0)
+    }
+    var opts = CodexThreadOptions(model: option("--model"), baseInstructions: Prompts.topicDraftBase, lean: true, webSearch: false)
+    opts.reasoningSummary = "none"
+    let t0 = Date()
+    let r = try await CodexService.shared.complete(Prompts.topicDraftRequest(description: args[1], existing: [], library: []),
+                                                   options: opts, effort: option("--effort") ?? "low", outputSchema: Prompts.topicDraftSchema, timeout: 240)
+    print(String(format: "Codex 用了 %.0f 秒，输入 %d / 输出 %d token", Date().timeIntervalSince(t0), r.inputTokens, r.outputTokens))
+    guard var t = TopicDraft.parse(r.text, description: args[1]) else { print(r.text); fail("整理不出一个方向") }
+    let asked = t.sources
+    if !args.contains("--no-verify") {
+        let checked = await TopicDraft.verify(t.sources)
+        t.sources = checked.kept
+        for d in checked.dropped { print("去掉（打不开）：\(d.kind.rawValue) \(d.value)") }
+    }
+    print("名称：\(t.name)   图标：\(t.icon)   最近 \(t.days) 天   联网补充：\(t.webSearch)")
+    print("关注点：\(t.focus)")
+    print("关键词（\(t.keywords.count)）：\(t.keywords.joined(separator: ", "))")
+    print("排除词：\(t.excludes.joined(separator: ", "))")
+    print("arXiv：\(t.useArxiv)  分类：\(t.arxivCategories.joined(separator: ", "))   HF 每日论文：\(t.useHFDaily)")
+    print("来源（模型给了 \(asked.count) 个，留下 \(t.sources.count) 个）：")
+    for s in t.sources { print("  \(s.kind.rawValue)  \(s.value)  \(s.name)") }
+    print("查询：\(t.arxivSearchQuery ?? "无")")
+    await CodexService.shared.shutdown()
+
 case "radar":
     // prtool radar [方向 ID 或名称] [--days N] [--top N] [--prompt] [--topics <topics.json>]
     // --topics：从方向配置文件读取（例如文献库的 radar/topics.json），默认用内置的三个方向

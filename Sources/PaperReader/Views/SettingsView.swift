@@ -254,6 +254,84 @@ struct AppearanceSettings: View {
     }
 }
 
+/// 一键检查的结果：结论、每个 codex 一行、该怎么办
+struct CodexCheckResult: View {
+    @Environment(AppModel.self) private var model
+    let check: AppModel.CodexCheck
+
+    private var loggedOut: Bool { model.codexNeedsLogin || (check.report.login == .notLoggedIn && !model.codexState.isReady) }
+
+    /// 一句话结论
+    private var verdict: (text: String, ok: Bool) {
+        let r = check.report
+        if r.candidates.isEmpty { return ("这台 Mac 上没有找到 codex", false) }
+        guard let best = r.best else { return ("找到了 codex，但都运行不了", false) }
+        if loggedOut { return ("找到了 codex \(best.version ?? "")，但还没有登录", false) }
+        if case .ready = model.codexState {
+            let n = model.models.count
+            return ((check.switched != nil ? "原来的位置用不了，已改用能用的那个。" : "") + "一切正常：已登录，可用模型 \(n) 个", true)
+        }
+        if case .error(let e) = model.codexState { return ("找到了 codex \(best.version ?? "")，但连接失败：\(e)", false) }
+        if case .checking = model.codexState { return ("正在连接 codex \(best.version ?? "")…", false) }
+        return ("找到了 codex \(best.version ?? "")，但还没有连上", false)
+    }
+
+    private func command(_ c: String) -> some View {
+        HStack(spacing: 6) {
+            Text(c).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+            Button("拷贝") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(c, forType: .string)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    var body: some View {
+        let r = check.report
+        VStack(alignment: .leading, spacing: 8) {
+            Label(verdict.text, systemImage: verdict.ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(verdict.ok ? .green : .orange)
+                .font(.system(size: 12, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(r.candidates) { c in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: c.works ? "checkmark.circle" : "xmark.circle").foregroundStyle(c.works ? Color.secondary : Color.orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(c.version.map { "codex \($0)" } ?? (c.problem ?? "运行不了")).font(.system(size: 12))
+                            Text(c.origin).font(.system(size: 11)).foregroundStyle(.secondary)
+                            if c.realPath == check.inUse { Text("正在用").font(.system(size: 10, weight: .semibold)).foregroundStyle(.green) }
+                            if c.works, c.id == r.best?.id, r.mixedVersions { Text("最新").font(.system(size: 10, weight: .semibold)).foregroundStyle(.blue) }
+                        }
+                        Text(c.path).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(c.path)
+                    }
+                    Spacer(minLength: 4)
+                    if c.works, c.realPath != check.inUse {
+                        Button("改用这个") { Task { await model.useCodex(c.path) } }
+                            .controlSize(.small)
+                            .disabled(!model.jobs.isEmpty)
+                            .help(model.jobs.isEmpty ? "把这个位置填进设置，重新连接" : "有任务在进行，等它们结束再换")
+                    }
+                }
+            }
+            if r.candidates.isEmpty || r.best == nil {
+                Text("先安装 Codex CLI（需要 Node.js），或者安装 ChatGPT 桌面版；装好后再点一次“一键检查”。").font(.system(size: 11)).foregroundStyle(.secondary)
+                command("npm install -g @openai/codex")
+            }
+            if loggedOut || r.best == nil {
+                Text("在“终端”里登录一次（用你的 ChatGPT 账号），然后再点“一键检查”。").font(.system(size: 11)).foregroundStyle(.secondary)
+                command("codex login")
+            }
+            if r.mixedVersions, verdict.ok {
+                Text("这台 Mac 上有不同版本的 codex。新模型只有新版本才有，想用的话点“改用这个”。").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 struct CodexSettings: View {
     @Environment(AppModel.self) private var model
     @State private var checking = false
@@ -268,13 +346,17 @@ struct CodexSettings: View {
                         case .ready(let v): Label("已连接 · \(v)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                         case .checking: ProgressView().controlSize(.small); Text("检查中…")
                         case .missing: Label("未找到 codex", systemImage: "xmark.circle.fill").foregroundStyle(.orange)
-                        case .error(let e): Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(3)
+                        case .error(let e): Label(model.codexNeedsLogin ? "还没有登录" : e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(3)
                         }
                         Spacer()
                         Button("重新检测") { Task { await ShellEnvironment.shared.load(force: true); await model.refreshCodex() } }
+                        Button(model.codexChecking ? "检查中…" : "一键检查") { Task { await model.checkCodex() } }
+                            .disabled(model.codexChecking)
+                            .help("找出这台 Mac 上所有的 codex，看版本、能不能运行、登录了没有；连不上时自动换到能用的那个")
                     }
                 }
                 TextField("codex 路径（留空自动检测）", text: $model.settings.codexPath, prompt: Text("自动检测"))
+                if let check = model.codexCheck { CodexCheckResult(check: check) }
                 if let rl = model.rateLimit {
                     LabeledContent("本周期用量") {
                         HStack {

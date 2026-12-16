@@ -137,7 +137,7 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom) { SidebarFooter() }
         .splitGrip(.trailing, width: 7)
         .sheet(item: Binding(get: { model.radar.editing }, set: { model.radar.editing = $0 })) { t in
-            TopicEditor(topic: t, isNew: model.radar.editingIsNew) { model.radar.save($0) }
+            TopicEditor(topic: t, isNew: model.radar.editingIsNew) { model.radar.save($0) }.environment(model)
         }
         .sheet(item: $editing) { c in
             CollectionEditor(collection: c) { model.updateCollection($0) }.environment(model)
@@ -284,7 +284,7 @@ struct SidebarFooter: View {
         case .ready: return "Codex 已连接"
         case .checking: return "正在连接 Codex…"
         case .missing: return "未找到 Codex"
-        case .error: return "Codex 连接失败"
+        case .error: return model.codexNeedsLogin ? "Codex 还没有登录" : "Codex 连接失败"
         }
     }
 }

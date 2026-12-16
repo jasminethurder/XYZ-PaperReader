@@ -87,6 +87,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# 调试符号里带着编译这台机器上的源码路径（用户名、文件夹名），发给别人之前去掉
+strip -S "$APP/Contents/MacOS/PaperReader" 2>/dev/null || echo "  （去调试符号失败，包里会带着本机路径）"
+
 echo "▶︎ 签名（ad-hoc）…"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "  （签名失败，可忽略）"
 

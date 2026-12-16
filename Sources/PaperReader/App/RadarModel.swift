@@ -67,18 +67,141 @@ final class RadarModel {
     // MARK: 方向的增删改
 
     func newTopic() {
+        resetDraft()
         editing = ResearchTopic(name: "", icon: "scope", days: 14, picks: 12)
         editingIsNew = true
     }
 
+    // MARK: 一句话新建方向
+
+    /// 编辑窗口最上面那一栏的状态。放在这里而不是窗口里，窗口只管显示
+    var draftText = ""
+    var draftRunning = false
+    var draftNote: String?
+    var draftFailed = false
+    /// 最近一次生成的草稿；每生成一次 draftSerial 加一，编辑窗口据此把草稿填进表单
+    var draftResult: ResearchTopic?
+    /// 修改已有方向时：这一次改了什么，一项一行
+    var draftChanges: [String] = []
+    var draftSerial = 0
+    @ObservationIgnored private var draftTask: Task<Void, Never>?
+
+    func resetDraft() {
+        draftTask?.cancel()
+        draftTask = nil
+        draftText = ""
+        draftRunning = false
+        draftNote = nil
+        draftFailed = false
+        draftResult = nil
+        draftChanges = []
+    }
+
+    func cancelDraft() { draftTask?.cancel() }
+
+    /// revising：编辑窗口里现在的内容（修改已有方向时）；为空表示新建
+    func startDraft(revising current: ResearchTopic? = nil) {
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !draftRunning, text.count >= 4 else { return }
+        draftRunning = true
+        draftNote = nil
+        draftFailed = false
+        draftChanges = []
+        draftTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let r: (topic: ResearchTopic, dropped: [String])
+                if let current { r = try await self.reviseTopic(current, instruction: text) } else { r = try await self.draftTopic(text) }
+                var note: String
+                if let current {
+                    let changes = TopicDraft.changes(from: current, to: r.topic)
+                    self.draftChanges = changes
+                    note = changes.isEmpty ? "按这句话看，没有需要改的地方。" : "改了 \(changes.count) 处，已填进下面，核对后点保存才生效。"
+                } else {
+                    note = "已按描述填好下面各项，检查一下再添加。"
+                    if r.topic.sources.isEmpty && r.dropped.isEmpty { note += "没有另外的来源，只看 arXiv\(r.topic.useHFDaily ? " 和 Hugging Face 每日论文" : "")。" }
+                }
+                if !r.dropped.isEmpty { note += "去掉了 \(r.dropped.count) 个打不开的来源：\(r.dropped.prefix(3).joined(separator: "、"))。" }
+                self.draftNote = note
+                self.draftResult = r.topic
+                self.draftSerial += 1
+            } catch {
+                let stopped = error is CancellationError || Task.isCancelled
+                self.draftFailed = !stopped
+                self.draftNote = stopped ? nil : "没有生成：\(error.localizedDescription)"
+            }
+            self.draftRunning = false
+        }
+    }
+
+    /// 一句话起草一个方向：Codex 出草稿，这里清理、核对来源。不保存，交给编辑窗口让用户确认
+    func draftTopic(_ description: String) async throws -> (topic: ResearchTopic, dropped: [String]) {
+        guard let app else { throw PipelineError.aborted("应用还没有准备好") }
+        guard app.codexState.isReady else {
+            throw PipelineError.aborted(app.codexNeedsLogin ? "Codex 还没有登录（设置 → Codex）" : "Codex 还没有连接（设置 → Codex）")
+        }
+        let model = app.settings.summaryModel.isEmpty ? nil : app.settings.summaryModel
+        // 只带公开论文的标题：本地导入的可能还没发表
+        let library = promptPapers(app.papers.filter { $0.origin == .arxiv })
+        var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.topicDraftBase, lean: true, webSearch: false)
+        opts.reasoningSummary = "none"
+        let r = try await CodexService.shared.complete(
+            Prompts.topicDraftRequest(description: description, existing: topics.map(\.name), library: library),
+            options: opts, effort: "low", outputSchema: Prompts.topicDraftSchema, timeout: 240, idleTimeout: 120)
+        try Task.checkCancellation()
+        guard var t = TopicDraft.parse(r.text, description: description) else {
+            throw PipelineError.aborted("Codex 的回答整理不出一个方向，换个说法再试一次")
+        }
+        let checked = await TopicDraft.verify(t.sources)
+        try Task.checkCancellation()
+        t.sources = checked.kept
+        await app.refreshRateLimit()
+        return (t, checked.dropped.map(\.displayName))
+    }
+
+    /// 一句话修改已有的方向：把当前配置和用户的话交给 Codex，回来的内容和原来的合并，只核对新加的来源。
+    /// 同样不保存，编辑窗口里列出改了什么，用户点保存才生效
+    func reviseTopic(_ current: ResearchTopic, instruction: String) async throws -> (topic: ResearchTopic, dropped: [String]) {
+        guard let app else { throw PipelineError.aborted("应用还没有准备好") }
+        guard app.codexState.isReady else {
+            throw PipelineError.aborted(app.codexNeedsLogin ? "Codex 还没有登录（设置 → Codex）" : "Codex 还没有连接（设置 → Codex）")
+        }
+        let model = app.settings.summaryModel.isEmpty ? nil : app.settings.summaryModel
+        var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.topicReviseBase, lean: true, webSearch: false)
+        opts.reasoningSummary = "none"
+        let r = try await CodexService.shared.complete(Prompts.topicReviseRequest(current: current, instruction: instruction),
+                                                       options: opts, effort: "low", outputSchema: Prompts.topicReviseSchema, timeout: 240, idleTimeout: 120)
+        try Task.checkCancellation()
+        guard var t = TopicDraft.parse(r.text, description: instruction, revising: current) else {
+            throw PipelineError.aborted("Codex 的回答整理不出一个方向，换个说法再试一次")
+        }
+        let known = Set(current.sources.map(\.id))
+        let checked = await TopicDraft.verify(t.sources.filter { !known.contains($0.id) })
+        try Task.checkCancellation()
+        let bad = Set(checked.dropped.map(\.id))
+        t.sources.removeAll { bad.contains($0.id) }
+        await app.refreshRateLimit()
+        return (t, checked.dropped.map(\.displayName))
+    }
+
     func edit(_ id: String) {
         guard let t = topic(id) else { return }
+        resetDraft()
         editing = t
         editingIsNew = false
     }
 
     func save(_ t: ResearchTopic) {
         if let i = topics.firstIndex(where: { $0.id == t.id }) {
+            // 从这个方向加入文献库的论文带着和方向同名的标签。方向改名时标签跟着改，不然这些论文就不算这个方向的了
+            let old = topics[i].name
+            if old != t.name, !t.name.isEmpty, let app {
+                let n = app.papers.filter { $0.tags.contains(old) }.count
+                if n > 0 {
+                    app.renameTag(old, to: t.name)
+                    app.toast("方向改名了，\(n) 篇论文的标签「\(old)」也改成了「\(t.name)」")
+                }
+            }
             topics[i] = t
         } else {
             topics.append(t)

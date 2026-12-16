@@ -90,6 +90,9 @@ public final class CodexAppServer: @unchecked Sendable {
 
     public var isRunning: Bool { state.with { $0.running } && (process?.isRunning ?? false) }
 
+    /// 没有等着答复的请求，也没有正在进行的回合（回合进行时会订阅通知）
+    public var isIdle: Bool { state.with { $0.pending.isEmpty && $0.handlers.isEmpty } }
+
     public func start() async throws {
         if isRunning { return }
         let p = Process()

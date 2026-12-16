@@ -203,10 +203,12 @@ final class ChatSession {
 
         let files = app.files(paperId)
         let ctx = app.paperContext(paper)
-        let key = "\(model ?? "")|\(webSearch)"
+        let settingsKey = "\(model ?? "")|\(webSearch)"
         task = Task { [weak self] in
             guard let self else { return }
             do {
+                // Codex 的进程重启过（比如更新之后）：原来的线程不在了，带着对话记录重建
+                let key = settingsKey + "|\(await CodexService.shared.generation)"
                 if self.fullText == nil {
                     self.fullText = await Task.detached { PaperText.fullText(files: files) }.value
                 }
@@ -214,7 +216,8 @@ final class ChatSession {
                     var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.chatDeveloper(ctx, fullText: self.fullText ?? "", history: history), lean: true, webSearch: webSearch)
                     opts.reasoningSummary = "auto"
                     self.threadId = try await CodexService.shared.startThread(opts)
-                    self.threadKey = key
+                    // 建线程时进程可能才刚启动，编号以建好之后的为准
+                    self.threadKey = settingsKey + "|\(await CodexService.shared.generation)"
                 }
                 let prompt = Prompts.chatUserMessage(trimmed, quote: quote)
                 let throttle = Throttle(interval: 0.06)
@@ -226,6 +229,7 @@ final class ChatSession {
                     var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.chatDeveloper(ctx, fullText: self.fullText ?? "", history: history), lean: true, webSearch: webSearch)
                     opts.reasoningSummary = "auto"
                     self.threadId = try await CodexService.shared.startThread(opts)
+                    self.threadKey = settingsKey + "|\(await CodexService.shared.generation)"
                     r = try await self.runTurn(prompt, model: model, effort: effort, replyId: replyId, throttle: throttle)
                 }
                 if let i = self.messages.firstIndex(where: { $0.id == replyId }), r.inputTokens + r.outputTokens > 0 {

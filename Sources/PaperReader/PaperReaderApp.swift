@@ -16,6 +16,7 @@ struct PaperReaderApp: App {
                 .frame(minWidth: 980, minHeight: 620)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.checkClipboard()
+                    model.checkCodexUpdate()
                 }
                 .onAppear { appDelegate.model = model }
         }

@@ -63,6 +63,10 @@ public actor CodexService {
     private var pathOverride: String?
     private var leanConfigCache: [String: Any]?
     private var leanLevel = 0   // 0 = 完整精简配置；1 = 简化；2 = 不覆盖配置（兼容旧版本）
+    /// app-server 启动时可执行文件的样子（见 `stamp`）。Codex 更新后对不上，说明后台跑的还是旧版
+    private var serverStamp: String?
+    /// 每启动一次 app-server 加一：之前建的线程在新的进程里不存在
+    public private(set) var generation = 0
 
     public init() {}
 
@@ -91,6 +95,48 @@ public actor CodexService {
         return extra.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// 可执行文件现在的样子：真实位置（Homebrew 的路径里带版本号）、修改时间、大小
+    static func stamp(of path: String) -> String? {
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard let a = try? FileManager.default.attributesOfItem(atPath: real) else { return nil }
+        let modified = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(real)|\(Int(modified))|\((a[.size] as? NSNumber)?.int64Value ?? 0)"
+    }
+
+    /// 后台的 app-server 启动之后，Codex 更新过（或者换了位置）。
+    /// 旧进程不认识新版本才有的模型，要重启才能用上
+    public func isOutdated() -> Bool {
+        guard let s = server, s.isRunning, let old = serverStamp, let path = locate() else { return false }
+        return Self.stamp(of: path) != old
+    }
+
+    /// Codex 更新过、而且这会儿没有任务在跑：停掉旧的进程，下次用到时按新版本启动。返回有没有停
+    @discardableResult
+    public func restartIfUpdated() -> Bool {
+        guard isOutdated(), let s = server, s.isIdle, starting == nil else { return false }
+        s.stop()
+        server = nil
+        models = nil
+        // 精简配置是按旧版本试出来的，新版本重新试
+        leanConfigCache = nil
+        leanLevel = 0
+        return true
+    }
+
+    /// 需要登录而还没有登录。模型列表不登录也取得到，所以“连上了”不等于“能用”，要单独问一次。
+    /// 用的是自己的 API 或别的模型服务（不要求 OpenAI 登录）时不算；问不出来时也不算，免得误拦
+    public func needsLogin() async -> Bool {
+        guard let s = try? await ensureServer(),
+              let r = try? await s.request("account/read", ["refreshToken": false], timeout: 20) as? [String: Any] else { return false }
+        return Self.needsLogin(accountRead: r)
+    }
+
+    static func needsLogin(accountRead r: [String: Any]) -> Bool {
+        let required = (r["requiresOpenaiAuth"] as? Bool) ?? false
+        let account = r["account"]
+        return required && (account == nil || account is NSNull)
+    }
+
     public func version() async -> String? {
         guard let path = locate() else { return nil }
         let r = try? await ProcessRunner.run(path, ["--version"], timeout: 20)
@@ -110,6 +156,8 @@ public actor CodexService {
         if let old = server, old !== s { old.stop() }
         server = s
         codexPath = path
+        serverStamp = Self.stamp(of: path)
+        generation += 1
         return s
     }
 
@@ -130,6 +178,7 @@ public actor CodexService {
 
     public func listModels(refresh: Bool = false) async throws -> [CodexModel] {
         if let m = models, !refresh { return m }
+        if refresh { restartIfUpdated() }
         let s = try await ensureServer()
         let r = try await s.request("model/list", [String: Any](), timeout: 60)
         guard let obj = r as? [String: Any], let data = obj["data"] as? [[String: Any]] else { throw CodexError.rpc("model/list 返回格式异常") }
