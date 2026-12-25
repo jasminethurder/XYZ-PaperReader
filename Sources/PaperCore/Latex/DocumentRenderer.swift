@@ -39,7 +39,7 @@ public extension SegmentedDocument {
                     while j < n, b[j] >= 0x30, b[j] <= 0x39 { num = num * 10 + Int(b[j] - 0x30); j += 1 }
                     if j + 2 < n, b[j] == 0xEE, b[j + 1] == 0x80, b[j + 2] == 0x81, let k = index[num], depth < 16 {
                         let u = units[k]
-                        let text = (translated && u.state == .done) ? (u.translation ?? u.source) : u.source
+                        let text = (translated && u.state == .done) ? (u.translation.map(TranslationValidator.dropStrayBackslashes) ?? u.source) : u.source
                         let start = line
                         emit(text, depth: depth + 1)
                         spans.append((u.id, start, line))
@@ -120,9 +120,21 @@ public extension SegmentedDocument {
         return tmp.render(translated: true).text
     }
 
+    /// 译好的标题对应的原文，用来看自定义命令代表什么
+    var sourceTitleTex: String? {
+        titleUnit.flatMap { $0.kind == .title ? restore($0.source) : LatexSegmenter.titleCommand(in: restore($0.source)) }
+    }
+
     /// 译好的标题（占位符已还原）
     var translatedTitleTex: String? {
-        units.first { $0.kind == .title && $0.state == .done }.flatMap(\.translation).map(restore)
+        guard let u = titleUnit, let t = u.translation.map(restore) else { return nil }
+        return u.kind == .title ? t : LatexSegmenter.titleCommand(in: t)
+    }
+
+    /// 写着标题的那一段。标题不在导言区时（\twocolumn[\icmltitle{…}]），它是正文里的一个普通段落
+    private var titleUnit: TransUnit? {
+        let done = units.filter { $0.state == .done && $0.translation != nil }
+        return done.first { $0.kind == .title } ?? done.first { LatexSegmenter.titleCommand(in: restore($0.source)) != nil }
     }
 
     /// 正文纯 LaTeX（去掉导言区），用于给 AI 作为上下文
@@ -201,6 +213,22 @@ public enum TranslationValidator {
         s.components(separatedBy: needle).count - 1
     }
 
+    /// 原文的 \name\ ，译过来常变成 \name\，：反斜杠后面直接跟着中文标点或汉字不是合法的命令，整段会编译失败。去掉这个反斜杠
+    static func dropStrayBackslashes(_ s: String) -> String {
+        let b = Array(s.utf8)
+        var out = [UInt8](), i = 0
+        out.reserveCapacity(b.count)
+        while i < b.count {
+            guard b[i] == 0x5C, i + 1 < b.count else { out.append(b[i]); i += 1; continue }
+            // U+3000 以后的字符：首字节 E3–EF（U+E000 的单元标记除外，它是 EE）
+            if (0xE3...0xE9).contains(b[i + 1]) || b[i + 1] == 0xEF { i += 1; continue }
+            out.append(b[i])
+            out.append(b[i + 1])
+            i += 2
+        }
+        return out.count == b.count ? s : String(decoding: out, as: UTF8.self)
+    }
+
     /// 纯文本译文的校验
     public static func validatePlain(source: String, translation raw: String) -> Outcome {
         var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -242,6 +270,8 @@ public enum TranslationValidator {
         // Markdown 加粗 → \textbf
         let ns2 = t as NSString
         t = boldMarkdown.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: ns2.length), withTemplate: "\\\\textbf{$1}")
+
+        t = dropStrayBackslashes(t)
 
         // 特殊字符转义
         for (ch, rep) in [(UInt8(0x25), "\\%"), (UInt8(0x26), "\\&"), (UInt8(0x23), "\\#")] {

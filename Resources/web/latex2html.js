@@ -510,6 +510,15 @@
         const a = readArgs(s, j, 0, 1);
         return { html: '<span class="ref">' + resolveRef(name, a.args[0] || "", ctx) + "</span>", end: a.end };
       }
+      // 缩写宏包：\\ac{rl} → RL（定义由 LatexNames 从源码取出来）
+      case "ac": case "Ac": case "acs": case "Acs": case "acl": case "Acl": case "acf": case "Acf": case "acp": case "Acp": case "acsp": case "Acsp":
+      case "aclp": case "Aclp": case "acfp": case "Acfp": case "gls": case "Gls": case "glspl": case "Glspl":
+      case "acrshort": case "acrshortpl": case "acrlong": case "acrlongpl": case "acrfull": case "acrfullpl": {
+        if (s[j] === "*") j++;
+        const a = readArgs(s, j, 0, 1), key = (a.args[0] || "").trim(), short = ctx.macros["\\ac{" + key + "}"];
+        const many = /p$|pl$/.test(name) && ctx.lang !== "zh" ? "s" : "";
+        return { html: latex(short !== undefined ? short : key, ctx) + many, end: a.end };
+      }
       case "url": case "nolinkurl": { const a = readArgs(s, j, 0, 1); const u = a.args[0] || ""; return { html: '<a href="' + esc(u) + '">' + esc(u) + "</a>", end: a.end }; }
       case "href": { const a = readArgs(s, j, 0, 2); return { html: '<a href="' + esc(a.args[0] || "") + '">' + latex(a.args[1] || "", ctx) + "</a>", end: a.end }; }
       case "footnote": case "thanks": case "footnotetext": {

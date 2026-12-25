@@ -81,7 +81,7 @@ public enum LatexInjector {
     static let pdftexOption = try! NSRegularExpression(pattern: #"(\\(?:usepackage|documentclass|RequirePackage|PassOptionsToPackage)\s*\[[^\]]*?)\bpdftex\b,?"#)
 
     /// 注入内容的版本（改动注入方式时加一，让“原文编译检查”的缓存失效）
-    public static let version = 4
+    public static let version = 5
 
     private static let pxNumber = #"[-+]?\s*(?:\d+\.?\d*|\.\d+)"#
     /// 这些位置后面跟的是长度，不是正文
@@ -121,6 +121,74 @@ public enum LatexInjector {
         return s
     }
 
+    /// 去掉只有 pdfTeX 认识的设置（XeTeX 下没有 \pdfoutput 等原语）
+    static func withoutPdfTeX(_ tex: String) -> String {
+        var s = pdfPrimitiveLine.stringByReplacingMatches(in: tex, range: NSRange(location: 0, length: (tex as NSString).length), withTemplate: "")
+        s = s.replacingOccurrences(of: #"\pdfoutput=1"#, with: "")
+        s = pdftexOption.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1")
+        s = s.replacingOccurrences(of: "\\usepackage[pdftex]{graphicx}", with: "\\usepackage{graphicx}")
+        // 模板声明“只能用 pdfLaTeX”时会直接停止编译
+        s = s.replacingOccurrences(of: #"\\RequirePDFTeX(?![A-Za-z])"#, with: "", options: .regularExpression)
+        return pxToBp(s)
+    }
+
+    private static let mapLine = try! NSRegularExpression(pattern: #"\\pdfmapline\s*\{\s*[-+=]?\s*([^\s<{}]+)[^{}]*?<\s*([^\s<>{}]+\.(?:ttf|otf))[^{}]*\}"#, options: .caseInsensitive)
+    private static let anyMapLine = try! NSRegularExpression(pattern: #"\\pdfmap(?:line|file)\s*\{[^{}]*\}"#)
+    private static let fontShape = try! NSRegularExpression(pattern: #"(\\DeclareFontShape\s*(?:\{[^{}]*\}\s*){4})\{([^{}]*)\}"#)
+
+    /// \pdfmapline 里登记的字体：TeX 字体名 → 字体文件
+    static func mappedFonts(_ tex: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for m in mapLine.matches(in: tex, range: NSRange(tex.startIndex..., in: tex)) {
+            if let k = Range(m.range(at: 1), in: tex), let v = Range(m.range(at: 2), in: tex) { out[String(tex[k])] = String(tex[v]) }
+        }
+        return out
+    }
+
+    /// 模板自带的 TTF 字体（NVIDIA、一些实验室的报告模板）按 pdfTeX 的办法登记：\pdfmapline 把 .tfm 对应到 .ttf。
+    /// XeTeX 不认，会在写 PDF 时崩溃，于是整篇退回 pdfLaTeX，用没有粗体、缺字的旧宋体排中文。改成让 XeTeX 直接读字体文件
+    static func nativeFonts(_ tex: String, _ fonts: [String: String]) -> String {
+        var s = tex
+        for (n, m) in anyMapLine.matches(in: tex, range: NSRange(tex.startIndex..., in: tex)).enumerated().reversed() {
+            if let r = Range(m.range, in: s) { s.replaceSubrange(r, with: n == 0 && !fonts.isEmpty ? XeTeXFonts.nativeT1 : "") }
+        }
+        guard !fonts.isEmpty else { return s }
+        let names = fonts.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
+        let use = try! NSRegularExpression(pattern: #"(?<=^|[>\s\]*])(?:[^\s<>{}\[\]]*/)?("# + names + #")(?=\s*(?:<|$))"#)
+        for m in fontShape.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+            guard let r = Range(m.range(at: 2), in: s) else { continue }
+            var body = String(s[r])
+            for u in use.matches(in: body, range: NSRange(body.startIndex..., in: body)).reversed() {
+                guard let whole = Range(u.range, in: body), let n = Range(u.range(at: 1), in: body), let file = fonts[String(body[n])] else { continue }
+                body.replaceSubrange(whole, with: "\"[\(file)]:mapping=tex-text\"")
+            }
+            s.replaceSubrange(r, with: body)
+        }
+        return s
+    }
+
+    /// 主文件以外的 .cls、.sty、.fd、.tex 也要改（只改编译用的那一份，不动源码），并在 main（主文件所在目录）放上常用字体的定义
+    static func adaptFiles(in dir: URL, main: URL) {
+        for (name, text) in XeTeXFonts.definitions {
+            let u = main.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: u.path) { try? TextFile.write(text, to: u) }
+        }
+        guard let e = FileManager.default.enumerator(atPath: dir.path) else { return }
+        var texts: [(url: URL, text: String)] = [], fonts: [String: String] = [:]
+        for case let rel as String in e {
+            guard ["tex", "ltx", "sty", "cls", "clo", "fd", "def"].contains((rel as NSString).pathExtension.lowercased()),
+                  let size = e.fileAttributes?[.size] as? Int, size < 3_000_000 else { continue }
+            let u = dir.appendingPathComponent(rel)
+            guard let t = TextFile.read(u) else { continue }
+            texts.append((u, t))
+            fonts.merge(mappedFonts(t)) { a, _ in a }
+        }
+        for (u, t) in texts {
+            let n = nativeFonts(withoutPdfTeX(t), fonts)
+            if n != t { try? TextFile.write(n, to: u) }
+        }
+    }
+
     /// XeLaTeX 下没有 pdfTeX 的输出设置命令，但论文或宏包可能直接使用（例如 axessibility 的 accsupp 模式会设置
     /// \pdfcompresslevel、读入 glyphtounicode.tex），每处都报“未定义”，错误多到 100 个时 TeX 直接停止，只剩一页空白。
     /// 这些命令只影响 pdfTeX 怎样写 PDF，对 XeLaTeX 没有意义：补上空的定义（放在文件最前面，\documentclass 之前也可能用到）。
@@ -149,6 +217,7 @@ public enum LatexInjector {
     /// \defaultfontfeatures{Extension=.otf}，之后的中文字体会被当成文件名“Songti SC.otf”查找而找不到，全文变成方块。
     /// 设置中文字体期间暂时清空这些默认选项；xeCJK 的黑体、等宽字体第一次用到时才载入，所以在这里先用一次。
     static let saveFontDefaults = """
+    \(XeTeXFonts.saveDefaults)
     \\ExplSyntaxOn
     \\clist_gclear_new:N \\g__paperreader_fontopts_clist
     \\clist_if_exist:NT \\g__fontspec_default_fontopts_clist
@@ -164,18 +233,34 @@ public enum LatexInjector {
     \\clist_if_exist:NT \\g__fontspec_default_fontopts_clist
       { \\clist_gset_eq:NN \\g__fontspec_default_fontopts_clist \\g__paperreader_fontopts_clist }
     \\ExplSyntaxOff
+    \(XeTeXFonts.restoreDefaults)
     """
+
+    /// 文字环绕的图写成 {r} 是“就放在这里”，中文版分页变了，常常放到一半掉出页面底部，下一页还空出一条。
+    /// 大写的 {R} 只有一个区别：这一页放不下时顺延到下一页。行号不变
+    static func looseWraps(_ tex: String) -> String {
+        guard tex.contains("wrap") else { return tex }
+        let re = try! NSRegularExpression(pattern: #"(\\begin\{wrap(?:figure|table|float)\}(?:\{[A-Za-z]+\})?(?:\s*\[[^\]\n]*\])?\s*)\{([rlio])\}(?=\s*[\[{])"#)
+        let ns = tex as NSString
+        var out = "", last = 0
+        for m in re.matches(in: tex, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            out += ns.substring(with: m.range(at: 1)) + "{" + ns.substring(with: m.range(at: 2)).uppercased() + "}"
+            last = m.range.location + m.range.length
+        }
+        return out + ns.substring(from: last)
+    }
+
+    /// 把写死位置的图表（[H]、[H!]）改成可以浮动，行号不变
+    static func freeFloats(_ tex: String) -> String {
+        tex.replacingOccurrences(of: #"(\\begin\{(?:figure|table)\*?\})\s?\[!?H!?\]"#, with: "$1[!htbp]", options: .regularExpression)
+    }
 
     /// 在 \documentclass 之后插入中文支持
     public static func inject(_ tex: String, engine: TeXEngine, options: TypesetOptions) -> String {
         var s = tex
         if engine != .pdflatex {
-            // XeTeX 下没有 \pdfoutput 等 pdfTeX 原语
-            s = pdfPrimitiveLine.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "")
-            s = s.replacingOccurrences(of: #"\pdfoutput=1"#, with: "")
-            s = pdftexOption.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1")
-            s = s.replacingOccurrences(of: "\\usepackage[pdftex]{graphicx}", with: "\\usepackage{graphicx}")
-            s = pxToBp(s)
+            s = nativeFonts(withoutPdfTeX(s), mappedFonts(s))
         }
         guard let insertAt = documentClassEnd(s) else { return s }
         let block: String
@@ -334,6 +419,12 @@ public struct CompileResult: Sendable {
 }
 
 public enum LatexCompiler {
+    /// 一页里装不下、掉出页面底部的高度（pt），取最严重的一处。每一遍编译都会报，只看数值
+    static func spill(_ log: String) -> Double {
+        let re = try! NSRegularExpression(pattern: #"Overfull \\vbox \(([\d.]+)pt too high\) has occurred while \\output is active"#)
+        return re.matches(in: log, range: NSRange(log.startIndex..., in: log)).compactMap { Range($0.range(at: 1), in: log).flatMap { Double(log[$0]) } }.max() ?? 0
+    }
+
     /// 编译工程目录中的主文件。会自动按需运行 bibtex/biber 并多次编译以解决交叉引用。
     public static func compile(dir: URL, mainName: String, engine: TeXEngine, toolchain: TeXToolchain,
                                hadBbl: Bool, timeout: TimeInterval = 240,

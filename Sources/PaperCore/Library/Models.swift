@@ -42,10 +42,12 @@ public struct TranslationInfo: Codable, Hashable, Sendable {
     public var updatedAt: Date?
     public var hasPDF: Bool = false
     public var hasBilingual: Bool = false
+    /// 中文 PDF 是用哪一版排版规则编译的（LatexInjector.version；旧数据没有这个字段）
+    public var typeset: Int?
 
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case status, progress, stage, error, mode, engine, model, totalUnits, failedUnits, revertedUnits, updatedAt, hasPDF, hasBilingual }
+    enum CodingKeys: String, CodingKey { case status, progress, stage, error, mode, engine, model, totalUnits, failedUnits, revertedUnits, updatedAt, hasPDF, hasBilingual, typeset }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -62,6 +64,7 @@ public struct TranslationInfo: Codable, Hashable, Sendable {
         updatedAt = try? c.decode(Date.self, forKey: .updatedAt)
         hasPDF = (try? c.decode(Bool.self, forKey: .hasPDF)) ?? false
         hasBilingual = (try? c.decode(Bool.self, forKey: .hasBilingual)) ?? false
+        typeset = try? c.decode(Int.self, forKey: .typeset)
     }
 }
 

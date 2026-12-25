@@ -245,9 +245,42 @@ enum LatexComments {
     static let verbatimEnvs: Set<String> = ["verbatim", "verbatim*", "Verbatim", "BVerbatim", "lstlisting", "minted", "alltt", "spverbatim", "filecontents", "filecontents*", "comment"]
     static let urlCommands: Set<String> = ["url", "href", "nolinkurl", "path"]
 
+    /// 论文自己定义的代码环境（\lstnewenvironment、\newtcblisting 之类）。它们里面和 verbatim 一样是原文照登，
+    /// 不能当成正文翻译：% 会被当成注释，\# 会原样印出来，一整段中文也不会换行
+    static func definedVerbatim(in text: String) -> Set<String> {
+        guard text.contains("lstnewenvironment") || text.contains("tcblisting") || text.contains("TCBListing") || text.contains("VerbatimEnvironment")
+                || text.contains("newminted") || text.contains("newverbatim") else { return [] }
+        let sc = LatexScanner(strip(text))
+        let plain: Set<String> = ["lstnewenvironment", "newtcblisting", "renewtcblisting", "DeclareTCBListing", "NewTCBListing", "RenewTCBListing", "ProvideTCBListing",
+                                  "DefineVerbatimEnvironment", "CustomVerbatimEnvironment", "newverbatim"]
+        var out = Set<String>()
+        var i = 0
+        while i < sc.n {
+            guard sc.b[i] == LatexScanner.backslash, let (name, j) = sc.commandName(at: i) else { i += 1; continue }
+            i = j
+            guard plain.contains(name) || name == "newminted" else { continue }
+            var k = sc.skipSpaces(j), option = ""
+            if k < sc.n, sc.b[k] == LatexScanner.lbrack, let e = sc.matchingBracket(k) { option = sc.string((k + 1)..<e); k = sc.skipSpaces(e + 1) }
+            guard k < sc.n, sc.b[k] == LatexScanner.lbrace, let e = sc.matchingBrace(k) else { continue }
+            let arg = sc.string((k + 1)..<e).trimmingCharacters(in: .whitespacesAndNewlines)
+            let env = name == "newminted" ? (option.isEmpty ? arg + "code" : option) : arg
+            if env.range(of: #"^[A-Za-z][A-Za-z0-9_-]*\*?$"#, options: .regularExpression) != nil { out.insert(env) }
+        }
+        return out
+    }
+
+    /// 源码目录里各个文件定义的代码环境
+    static func definedVerbatim(under root: URL) -> Set<String> {
+        var out = Set<String>()
+        for f in FileManager.default.allFiles(under: root) where ["tex", "sty", "cls"].contains(f.pathExtension.lowercased()) {
+            if let s = TextFile.read(f) { out.formUnion(definedVerbatim(in: s)) }
+        }
+        return out
+    }
+
     /// 按 TeX 语义去掉注释：'%' 到行尾连同换行一起去掉，并跳过下一行的行首空白；
     /// 若下一行是空行则保留一个换行，以保证段落分隔不变。verbatim 类环境、\verb、\url 内部不处理。
-    static func strip(_ s: String) -> String {
+    static func strip(_ s: String, verbatim: Set<String> = verbatimEnvs) -> String {
         let sc = LatexScanner(s)
         let b = sc.b
         let n = b.count
@@ -258,7 +291,7 @@ enum LatexComments {
             let c = b[i]
             if c == LatexScanner.backslash {
                 if let (name, j) = sc.commandName(at: i) {
-                    if name == "begin", let (env, k) = sc.envName(after: j), verbatimEnvs.contains(env) {
+                    if name == "begin", let (env, k) = sc.envName(after: j), verbatim.contains(env) {
                         let end = sc.findEnvEnd(env, from: k, verbatim: true) ?? n
                         out.append(contentsOf: b[i..<end])
                         i = end

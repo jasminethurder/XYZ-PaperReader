@@ -204,7 +204,15 @@ public enum BilingualExporter {
                 blocks.append(Block(t: "raw", id: nil, kind: nil, en: en, zh: zh == en ? nil : zh, state: nil, key: rawKey()))
             }
         }
-        let macros = extractMacros(doc.restoreText(preamble, translated: false))
+        // 论文自己定义的代码环境，网页那边不认识：换成 verbatim
+        for name in LatexComments.definedVerbatim(under: sourceDir) {
+            func plain(_ s: String) -> String { s.replacingOccurrences(of: "\\begin{\(name)}", with: "\\begin{verbatim}").replacingOccurrences(of: "\\end{\(name)}", with: "\\end{verbatim}") }
+            for k in blocks.indices where blocks[k].en.contains("{\(name)}") {
+                blocks[k].en = plain(blocks[k].en)
+                blocks[k].zh = blocks[k].zh.map(plain)
+            }
+        }
+        let macros = sourceMacros(doc.restoreText(preamble, translated: false), sourceDir: sourceDir)
         let images = resolveImages(doc.render(translated: false).text, sourceDir: sourceDir)
         return Payload(blocks: blocks, macros: macros, images: images, baseURL: sourceDir.absoluteString)
     }
@@ -267,6 +275,82 @@ public enum BilingualExporter {
         }
         if !raw.isEmpty { pieces.append(.raw(raw)) }
         return pieces
+    }
+
+    /// 导言区的宏定义，连同它 \input 的文件和随论文附带的 .sty。
+    /// 方法名常常写在单独的 preamble.tex 里，漏掉的话对照视图里就没有名字了。
+    /// 缩写宏包定义的缩写也在里面，键的写法见 LatexNames
+    static func sourceMacros(_ preamble: String, sourceDir: URL) -> [String: String] {
+        var out: [String: String] = [:], seen = Set<String>()
+        let root = sourceDir.standardizedFileURL.path + "/"
+        func read(_ name: String, _ ext: String) -> String? {
+            let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            for f in n.lowercased().hasSuffix("." + ext) ? [n] : [n + "." + ext, n] {
+                let u = sourceDir.appendingPathComponent(f).standardizedFileURL
+                guard u.path.hasPrefix(root), seen.insert(u.path).inserted, let size = (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size < 400_000,
+                      let d = try? Data(contentsOf: u) else { continue }
+                return stripComments(String(decoding: d, as: UTF8.self))
+            }
+            return nil
+        }
+        func walk(_ tex: String, _ depth: Int) {
+            guard depth < 4 else { return }
+            let head = tex.range(of: "\\begin{document}").map { String(tex[..<$0.lowerBound]) } ?? tex
+            let re = try! NSRegularExpression(pattern: #"\\(input|include|usepackage|RequirePackage|documentclass|LoadClass)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}"#)
+            // 先读被引入的，自己写的定义以自己的为准
+            for m in re.matches(in: head, range: NSRange(head.startIndex..., in: head)) {
+                guard let c = Range(m.range(at: 1), in: head), let a = Range(m.range(at: 2), in: head) else { continue }
+                let ext = head[c].hasPrefix("in") ? "tex" : head[c].lowercased().contains("class") ? "cls" : "sty"
+                for name in ext == "tex" ? [String(head[a])] : head[a].components(separatedBy: ",") {
+                    if let t = read(name, ext) { walk(t, depth + 1) }
+                }
+            }
+            // 引入的文件里只要“一个名字代表几个字”的：改标准命令的、用到内部机制（带 @）的，网页上用不了，反而会让公式出错
+            if head.contains("cro") { out.merge(LatexNames.acronyms(in: head)) { _, new in new } }
+            out.merge(extractMacros(head).filter { depth == 0 || (!$0.value.contains("@") && !standard.contains(String($0.key.dropFirst()))) }) { _, new in new }
+        }
+        walk(preamble, 0)
+        return out
+    }
+
+    private static let standard = LatexTitle.styles.union([
+        "section", "subsection", "subsubsection", "paragraph", "subparagraph", "cite", "citep", "citet", "ref", "eqref", "cref", "Cref", "autoref", "label", "caption", "footnote", "item",
+        "author", "date", "and", "thanks", "url", "href", "textcolor", "color", "abstract", "appendix", "refname", "bibname", "figurename", "tablename", "contentsname",
+        "frac", "sqrt", "sum", "int", "prod", "left", "right", "big", "Big", "hat", "bar", "tilde", "vec", "dot", "overline", "tag", "not", "mod",
+    ])
+
+    private static func stripComments(_ s: String) -> String {
+        s.replacingOccurrences(of: #"(?<!\\)%[^\n]*"#, with: "", options: .regularExpression)
+    }
+
+    /// 以前导出的对照文件里漏了这些定义：打开时从源码补上（内容里真的用到、又没有定义的才补）
+    static func addMissingMacros(_ payload: inout [String: Any], paperDir: URL) {
+        guard let blocks = payload["blocks"] as? [[String: Any]] else { return }
+        var macros = payload["macros"] as? [String: String] ?? [:]
+        let dir = paperDir.appendingPathComponent("source"), fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+        var found: [String: String] = [:]
+        for n in names.sorted() where n.lowercased().hasSuffix(".tex") {
+            guard let d = try? Data(contentsOf: dir.appendingPathComponent(n)), d.count < 2_000_000 else { continue }
+            let tex = stripComments(String(decoding: d, as: UTF8.self))
+            guard tex.contains("\\documentclass") else { continue }
+            found.merge(sourceMacros(tex, sourceDir: dir)) { a, _ in a }
+        }
+        found = found.filter { macros[$0.key] == nil }
+        guard !found.isEmpty else { return }
+        var used = Set<String>()
+        let re = try! NSRegularExpression(pattern: #"\\[A-Za-z]+"#)
+        func scan(_ s: String) { for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)) { used.insert((s as NSString).substring(with: m.range)) } }
+        for b in blocks { for k in ["en", "zh"] { if let s = b[k] as? String { scan(s) } } }
+        // 定义里又用到别的定义
+        var todo = used.filter { found[$0] != nil }, done = Set<String>()
+        for k in found.keys where k.hasPrefix("\\ac{") && !used.isDisjoint(with: LatexNames.acronymCommands.map { "\\" + $0 }) { todo.insert(k) }
+        while let n = todo.popFirst() {
+            guard done.insert(n).inserted, let v = found[n] else { continue }
+            macros[n] = v
+            for m in re.matches(in: v, range: NSRange(v.startIndex..., in: v)) { todo.insert((v as NSString).substring(with: m.range)) }
+        }
+        if !done.isEmpty { payload["macros"] = macros }
     }
 
     /// 从导言区提取简单宏定义，供 KaTeX 使用
@@ -382,14 +466,15 @@ public extension BilingualExporter {
         if let base = payload["baseURL"] as? String {
             payload["baseURL"] = rebase(base, paperDir: paperDir) ?? paperDir.absoluteString
         }
+        addMissingMacros(&payload, paperDir: paperDir)
     }
 
     /// 内容不用换算时原样返回
     static func localized(_ data: Data, paperDir: URL) -> Data {
         guard var payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return data }
-        let before = (payload["images"] as? [String: String]) ?? [:], base = payload["baseURL"] as? String
+        let before = (payload["images"] as? [String: String]) ?? [:], base = payload["baseURL"] as? String, macros = (payload["macros"] as? [String: String]) ?? [:]
         localize(&payload, paperDir: paperDir)
-        if (payload["images"] as? [String: String]) == before, payload["baseURL"] as? String == base { return data }
+        if (payload["images"] as? [String: String]) == before, payload["baseURL"] as? String == base, (payload["macros"] as? [String: String]) ?? [:] == macros { return data }
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? data
     }
 

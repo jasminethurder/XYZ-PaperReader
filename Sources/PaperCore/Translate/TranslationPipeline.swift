@@ -114,6 +114,8 @@ public struct PipelineOutcome: Sendable {
     public var titleZh: String?
     /// 译文标题的 LaTeX；名字画在图里时，要结合原标题才能还原（见 `LatexTitle.translated`）
     public var titleTex: String?
+    /// 对应的原文标题
+    public var titleSource: String?
     public var abstractZh: String?
     public var message: String?
     /// Codex 这次修了哪些地方
@@ -187,19 +189,31 @@ public final class TranslationPipeline: @unchecked Sendable {
 
     public func prepare() throws -> (LatexProject, SegmentedDocument) {
         let project = try LatexProject.detect(root: files.sourceDir)
-        let flat = try project.flatten()
-        var doc = LatexSegmenter().segment(flat, mainName: project.mainName)
+        var doc = try project.segmented()
         log("主文件：\(project.mainName)，翻译单元 \(doc.units.count) 个，占位符 \(doc.placeholders.count) 个")
         // 合并已有译文（断点续翻）
         if !config.retranslateAll, let old = try? JSONDecoder().decode(SegmentedDocument.self, from: Data(contentsOf: files.segments)) {
             let reused = Self.reuseTranslations(from: old, into: &doc, plain: config.plainText)
             if reused > 0 { log("复用已有译文 \(reused) 段") }
+            Self.keepIDs(of: old, in: &doc)
         }
         try save(doc)
         // 供 AI 使用的全文
         let body = doc.bodyText(translated: false)
         try? TextFile.write(body, to: files.fulltext)
         return (project, doc)
+    }
+
+    /// 旧版本翻译时漏掉、现在认得出来的段落数（例如写在导言区的摘要）。
+    /// 只在其余译文几乎都对得上时才算，免得顺手把整篇重翻一遍
+    public static func missedUnits(_ files: PaperFiles) -> Int {
+        guard let old = SegmentedDocument.load(files.segments), let project = try? LatexProject.detect(root: files.sourceDir),
+              var fresh = try? project.segmented() else { return 0 }
+        _ = reuseTranslations(from: old, into: &fresh, plain: false)
+        let pending = fresh.units.filter { $0.state != .done }
+        guard !pending.isEmpty, pending.count <= 12, pending.count < fresh.units.count else { return 0 }
+        let known = Set(old.units.map { reuseKey($0.source, table: old.placeholders) })
+        return pending.filter { !known.contains(reuseKey($0.source, table: fresh.placeholders)) }.count
     }
 
     func save(_ doc: SegmentedDocument) throws {
@@ -218,11 +232,25 @@ public final class TranslationPipeline: @unchecked Sendable {
         return placeholderRegex.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { Int(ns.substring(with: $0.range(at: 1))) }
     }
 
+    /// 占位符的内容里还可能套着别的占位符和段落（例如图里的图注）：编号都换掉，只比内容
+    private static func expanded(_ content: String, table: [String: String], depth: Int = 0) -> String {
+        guard depth < 8, content.contains("[[M") || content.contains("\u{E000}") else { return content }
+        let ns = content as NSString
+        var out = "", last = 0
+        for m in placeholderRegex.matches(in: content, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            out += expanded(table[ns.substring(with: m.range(at: 1))] ?? "", table: table, depth: depth + 1)
+            last = m.range.location + m.range.length
+        }
+        out += ns.substring(from: last)
+        return unitMarker.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "\u{E000}")
+    }
+
     /// 与占位符编号无关的匹配键：文本中的编号统一抹去，再加上各占位符的实际内容
     static func reuseKey(_ source: String, table: [String: String]) -> String {
         let ns = source as NSString
         let normalized = placeholderRegex.stringByReplacingMatches(in: source, range: NSRange(location: 0, length: ns.length), withTemplate: "[[M]]")
-        let contents = placeholderNumbers(source).map { table[String($0)] ?? "" }
+        let contents = placeholderNumbers(source).map { expanded(table[String($0)] ?? "", table: table) }
         return StableHash.hex(normalized + "\u{1}" + contents.joined(separator: "\u{1}"))
     }
 
@@ -275,6 +303,41 @@ public final class TranslationPipeline: @unchecked Sendable {
             reused += 1
         }
         return reused
+    }
+
+    static let unitMarker = try! NSRegularExpression(pattern: "\u{E000}(\\d+)\u{E001}")
+
+    /// 重新整理以后，同一段沿用原来的编号，新出现的接在最大编号后面。
+    /// 对照视图里的高亮和批注是按段落编号记的，编号一变就会错位
+    static func keepIDs(of old: SegmentedDocument, in doc: inout SegmentedDocument) {
+        var known: [String: [Int]] = [:]
+        for u in old.units.reversed() { known[reuseKey(u.source, table: old.placeholders), default: []].append(u.id) }
+        var next = (old.units.map(\.id).max() ?? 0) + 1
+        var map: [Int: Int] = [:]
+        var fresh: [Int] = []
+        for u in doc.units {
+            if let id = known[reuseKey(u.source, table: doc.placeholders)]?.popLast() { map[u.id] = id } else { fresh.append(u.id) }
+        }
+        for id in fresh { map[id] = next; next += 1 }
+        guard map.contains(where: { $0.key != $0.value }) else { return }
+        func renamed(_ s: String) -> String {
+            guard s.contains("\u{E000}") else { return s }
+            let ns = s as NSString
+            var out = "", last = 0
+            for m in unitMarker.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+                let id = Int(ns.substring(with: m.range(at: 1))) ?? 0
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + Marker.unit(map[id] ?? id)
+                last = m.range.location + m.range.length
+            }
+            return out + ns.substring(from: last)
+        }
+        doc.template = renamed(doc.template)
+        doc.placeholders = doc.placeholders.mapValues(renamed)
+        for k in doc.units.indices {
+            doc.units[k].id = map[doc.units[k].id] ?? doc.units[k].id
+            doc.units[k].source = renamed(doc.units[k].source)
+            doc.units[k].translation = doc.units[k].translation.map(renamed)
+        }
     }
 
     /// 新的分段只比旧的多包了一对花括号（见 LatexProject.expandIncludes）：译文照样能用，把这对花括号补到同样的位置。
@@ -570,10 +633,14 @@ public final class TranslationPipeline: @unchecked Sendable {
         return order
     }
 
-    func prepareBuildDir() throws {
+    func prepareBuildDir(_ engine: TeXEngine) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: files.buildDir.path) { try fm.removeItem(at: files.buildDir) }
         try fm.copyItem(at: files.sourceDir, to: files.buildDir)
+        if engine != .pdflatex {
+            let main = (try? LatexProject.detect(root: files.sourceDir)).map(buildMainDir) ?? files.buildDir
+            LatexInjector.adaptFiles(in: files.buildDir, main: main)
+        }
         if let fix, let main = try? LatexProject.detect(root: files.sourceDir).mainFile.relativePath(from: files.sourceDir) {
             let missed = fix.applyFiles(in: files.buildDir, except: main)
             if missed > 0 { log("上次的编译修复有 \(missed) 处对不上现在的源码，已跳过") }
@@ -631,16 +698,16 @@ public final class TranslationPipeline: @unchecked Sendable {
         let key = baselineKey(original: original, toolchain: tc)
         if let data = try? Data(contentsOf: baselineCacheURL), let cache = try? JSONDecoder().decode(BaselineCache.self, from: data),
            cache.key == key, tc.available.contains(cache.engine) {
-            if !FileManager.default.fileExists(atPath: files.buildDir.path) { try prepareBuildDir() }
+            if !FileManager.default.fileExists(atPath: files.buildDir.path) { try prepareBuildDir(cache.engine) }
             typeset.fonts = cache.fonts
             log("原文编译检查：使用缓存结果（\(cache.engine.rawValue)）")
             return (cache.engine, Set(cache.errors))
         }
-        try prepareBuildDir()
         // Codex 修过这篇：修好的正是原文也编译不过的地方，不用再检查原文，直接用当时的引擎
         if let fix, tc.available.contains(fix.engine), fix.preferred == config.preferredEngine,
            let fonts = await CJKDoctor.resolveFonts(preferred: config.typeset.fonts, engine: fix.engine, toolchain: tc).0 {
             typeset.fonts = fonts
+            try prepareBuildDir(fix.engine)
             log("沿用 Codex 的编译修复（\(fix.count) 处，\(fix.engine.rawValue)）")
             return (fix.engine, Set(fix.errors))
         }
@@ -660,6 +727,8 @@ public final class TranslationPipeline: @unchecked Sendable {
             }
             typeset.fonts = fonts
             if !quiet { progress(PipelineProgress(stage: "检查原文能否编译（\(engine.rawValue)）", fraction: 0.06)) }
+            // 每个引擎都从干净的目录开始：上一个引擎崩溃时留下的半截 .aux 会让下一个也出错
+            try prepareBuildDir(engine)
             _ = try writeMain(original, project: project, engine: engine)
             let r = await LatexCompiler.compile(dir: buildMainDir(project), mainName: project.mainName, engine: engine, toolchain: tc, hadBbl: project.hasBbl)
             try Task.checkCancellation()
@@ -718,7 +787,7 @@ public final class TranslationPipeline: @unchecked Sendable {
             let frac = fractionRange.lowerBound + (fractionRange.upperBound - fractionRange.lowerBound) * Double(round) / Double(config.maxRepairRounds)
             progress(PipelineProgress(stage: round == 0 ? "编译中文 PDF" : "修复编译错误（第 \(round) 轮）", fraction: frac))
             let rendered = doc.render(translated: true)
-            let sourceLine = try writeMain(rendered.text, project: project, engine: engine)
+            let sourceLine = try writeMain(LatexInjector.looseWraps(rendered.text), project: project, engine: engine)
             // 第一次完整编译（多遍 + 参考文献）；之后的修复轮次只编译一遍来定位错误，修好后再完整编译一次
             let full = round == 0
             let r = full ? await fullCompile(frac)
@@ -780,12 +849,37 @@ public final class TranslationPipeline: @unchecked Sendable {
             let frac = fractionRange.upperBound
             progress(PipelineProgress(stage: "生成最终中文 PDF", fraction: frac))
             let rendered = doc.render(translated: true)
-            _ = try writeMain(rendered.text, project: project, engine: engine)
+            _ = try writeMain(LatexInjector.looseWraps(rendered.text), project: project, engine: engine)
             let r = await fullCompile(frac)
             try Task.checkCancellation()
             last = r
             try? r.log.write(to: files.compileLog, atomically: true, encoding: .utf8)
             log("最终完整编译：\(r.succeeded ? "生成 PDF \(r.pageCount) 页" : "失败")")
+        }
+        // 中文比英文短，分页变了：作者写死位置的图表（[H]）可能正好落在已经放了大图的一页上，整块掉出页面。
+        // 放开它们的位置再排一次，确实变好才用
+        if let before = last, let pdf = before.pdf, LatexCompiler.spill(before.log) > 30 {
+            let rendered = doc.render(translated: true)
+            let free = LatexInjector.freeFloats(LatexInjector.looseWraps(rendered.text))
+            let keep = files.logsDir.appendingPathComponent("before-floats.pdf")
+            if free != LatexInjector.looseWraps(rendered.text), (try? FileManager.default.copyReplacing(pdf, to: keep)) != nil {
+                defer { try? FileManager.default.removeItem(at: keep) }
+                try Task.checkCancellation()
+                progress(PipelineProgress(stage: "调整图表位置", fraction: fractionRange.upperBound))
+                _ = try writeMain(free, project: project, engine: engine)
+                let r = await fullCompile(fractionRange.upperBound)
+                try Task.checkCancellation()
+                let better = r.succeeded && LatexCompiler.spill(r.log) < LatexCompiler.spill(before.log) && r.errors.count <= before.errors.count
+                    && truncation(r) == nil && !r.log.contains("Float(s) lost")
+                log("有内容超出页面底部 \(Int(LatexCompiler.spill(before.log)))pt，放开图表位置重排：\(better ? "已改善，剩 \(Int(LatexCompiler.spill(r.log)))pt" : "没有改善，用原来的")")
+                if better {
+                    last = r
+                    try? r.log.write(to: files.compileLog, atomically: true, encoding: .utf8)
+                } else {
+                    _ = try writeMain(LatexInjector.looseWraps(rendered.text), project: project, engine: engine)
+                    try? FileManager.default.copyReplacing(keep, to: pdf)
+                }
+            }
         }
         return last
     }
@@ -840,11 +934,26 @@ public final class TranslationPipeline: @unchecked Sendable {
         outcome.failed = doc.units.filter { $0.state == .failed }.count
         outcome.reverted = doc.units.filter { $0.state == .reverted }.count
         outcome.titleTex = doc.translatedTitleTex
+        outcome.titleSource = doc.sourceTitleTex
         outcome.titleZh = outcome.titleTex.map(LatexTitle.plain)
-        outcome.abstractZh = Self.extractAbstract(doc.render(translated: true).text)
+        outcome.abstractZh = Self.abstractText(doc, sourceDir: files.sourceDir)
         progress(PipelineProgress(stage: "完成", fraction: 1, done: doc.doneCount, total: doc.units.count, failed: outcome.failed))
         log("完成：共 \(outcome.total) 段，失败 \(outcome.failed)，回退 \(outcome.reverted)")
         return outcome
+    }
+
+    /// 按现在的规则重新整理源码，译文照旧复用。和保存的一样，或者会丢掉译文时返回 nil
+    func regrouped(_ old: SegmentedDocument, project: LatexProject) -> SegmentedDocument? {
+        guard var fresh = try? project.segmented(),
+              fresh.render(translated: false).text != old.render(translated: false).text || fresh.units.count != old.units.count else { return nil }
+        func open(_ d: SegmentedDocument) -> Int { d.units.filter { $0.state != .done || $0.translation == nil }.count }
+        let had = old.units.count - open(old)
+        var reused = Self.reuseTranslations(from: old, into: &fresh, plain: config.plainText)
+        if !config.plainText { reused += Self.reuseWrapped(from: old, into: &fresh) }
+        log("按现在的规则重新整理源码：译文 \(had) 段，对得上 \(reused) 段")
+        Self.keepIDs(of: old, in: &fresh)
+        // 有的段落现在不用翻译了（例如代码），对得上的会变少，但没翻译的不会变多
+        return reused >= had || open(fresh) <= open(old) ? fresh : nil
     }
 
     /// 只重新编译（不重新翻译），例如修改了字体设置后
@@ -856,25 +965,18 @@ public final class TranslationPipeline: @unchecked Sendable {
         // 回退过的单元重新尝试
         for k in doc.units.indices where doc.units[k].state == .reverted && doc.units[k].translation != nil { doc.units[k].state = .done }
         var outcome = PipelineOutcome()
+        // 保存的分段是翻译当时整理出来的。整理源码的规则后来改进过的话，按现在的规则重新整理一遍，译文照旧复用；
+        // 有译文对不上，或者这样反而编译不过，就还用原来的
+        let saved = doc
+        if let fresh = regrouped(doc, project: project) { doc = fresh }
         var (found, baseErrors) = try await baseline(doc, project: project)
-        // 保存的分段是翻译当时整理出来的。整理源码的规则后来改进过的话，按现在的规则重新整理一遍再试，译文照旧复用
-        if found == nil, cjkProblems.isEmpty, let flat = try? project.flatten() {
-            var fresh = LatexSegmenter().segment(flat, mainName: project.mainName)
-            if fresh.render(translated: false).text != doc.render(translated: false).text {
-                let had = doc.units.filter { $0.state == .done && $0.translation != nil }.count
-                var reused = Self.reuseTranslations(from: doc, into: &fresh, plain: config.plainText)
-                if !config.plainText { reused += Self.reuseWrapped(from: doc, into: &fresh) }
-                log("按现在的规则重新整理源码后再试：译文 \(had) 段，对得上 \(reused) 段")
-                if reused >= had {
-                    baselineFailure = nil
-                    let again = try await baseline(fresh, project: project)
-                    if again.0 != nil {
-                        found = again.0
-                        baseErrors = again.1
-                        doc = fresh
-                    }
-                }
-            }
+        if found == nil, cjkProblems.isEmpty, doc.template != saved.template || doc.placeholders != saved.placeholders {
+            log("按现在的规则整理后编译不过，换回原来的分段再试")
+            doc = saved
+            let reason = baselineFailure
+            baselineFailure = nil
+            (found, baseErrors) = try await baseline(doc, project: project)
+            baselineFailure = baselineFailure ?? reason
         }
         guard let engine = found else {
             throw PipelineError.aborted(cjkProblems.isEmpty ? cannotCompileMessage("当前 TeX 环境无法编译这篇论文") : "中文排版环境有问题：" + cjkProblems.joined(separator: "；"))
@@ -925,16 +1027,16 @@ public final class TranslationPipeline: @unchecked Sendable {
         guard let engine = picked else { throw PipelineError.aborted("中文排版环境有问题，请在 设置 → 排版 中运行“中文排版检查”") }
 
         let rel = project.mainFile.relativePath(from: files.sourceDir), mainDir = buildMainDir(project)
-        let text = doc.render(translated: true).text
+        let text = LatexInjector.looseWraps(doc.render(translated: true).text)
         // 没修过的样子：之后和修好的比较，才知道一共改了哪些
         let previous = fix
         fix = nil
-        try prepareBuildDir()
+        try prepareBuildDir(engine)
         try writeMain(text, project: project, engine: engine)
         let before = CompileFix.snapshot(files.buildDir, mainName: project.mainName)
         fix = previous
         if previous != nil {
-            try prepareBuildDir()
+            try prepareBuildDir(engine)
             try writeMain(text, project: project, engine: engine)
         }
         func compile(_ stage: String, _ fraction: Double, in dir: URL? = nil) async -> CompileResult {
@@ -989,7 +1091,7 @@ public final class TranslationPipeline: @unchecked Sendable {
         defer { try? fm.removeItem(at: kept) }
         func replay(_ f: CompileFix) async throws -> CompileResult {
             fix = f
-            try prepareBuildDir()
+            try prepareBuildDir(engine)
             try writeMain(text, project: project, engine: engine)
             let r = await compile("检查修好的结果", 0.8)
             try Task.checkCancellation()
@@ -1034,10 +1136,27 @@ public final class TranslationPipeline: @unchecked Sendable {
 
     static func hanCount(_ s: String) -> Int { s.unicodeScalars.reduce(0) { $0 + ((0x4E00...0x9FFF).contains($1.value) ? 1 : 0) } }
 
-    static func extractAbstract(_ tex: String) -> String? {
-        guard let a = tex.range(of: "\\begin{abstract}"), let b = tex.range(of: "\\end{abstract}", range: a.upperBound..<tex.endIndex) else { return nil }
-        let inner = String(tex[a.upperBound..<b.lowerBound])
-        let plain = LatexPlain.toPlain(inner)
-        return plain.isEmpty ? nil : plain
+    /// 从存下来的译文重新取一次中文摘要。没有译文、摘要还没翻译时返回 nil
+    public static func storedAbstract(_ files: PaperFiles) -> String? {
+        guard let data = try? Data(contentsOf: files.segments), let doc = try? JSONDecoder().decode(SegmentedDocument.self, from: data) else { return nil }
+        return abstractText(doc, sourceDir: files.sourceDir)
+    }
+
+    /// 译好的摘要，纯文字。方法名这类自定义命令换成它代表的文字；还是英文的不算
+    static func abstractText(_ doc: SegmentedDocument, sourceDir: URL) -> String? {
+        let tex = doc.render(translated: true).text
+        let names = BilingualExporter.sourceMacros(doc.render(translated: false).text, sourceDir: sourceDir)
+        return extractAbstract(tex, names: names).flatMap { TopicMatcher.containsCJK($0) ? $0 : nil }
+    }
+
+    static func extractAbstract(_ tex: String, names: [String: String] = [:]) -> String? {
+        var inner: String?
+        if let a = tex.range(of: "\\begin{abstract}"), let b = tex.range(of: "\\end{abstract}", range: a.upperBound..<tex.endIndex) {
+            inner = String(tex[a.upperBound..<b.lowerBound])
+        } else {
+            inner = LatexSegmenter.abstractCommand(in: tex)
+        }
+        guard let plain = inner.map({ LatexNames.plainText($0, names) }), !plain.isEmpty else { return nil }
+        return plain
     }
 }

@@ -20,6 +20,14 @@ public struct LatexProject: Sendable {
     public var compilerHint: String?
     /// 源码中是否自带 .bbl
     public var hasBbl: Bool
+    /// 论文自己定义的代码环境
+    var ownVerbatim: Set<String> = []
+    var verbatim: Set<String> { LatexComments.verbatimEnvs.union(ownVerbatim) }
+    /// 按这个工程的情况整理源码
+    var segmenter: LatexSegmenter { LatexSegmenter(ownVerbatim: ownVerbatim) }
+
+    /// 展开源码并分段
+    public func segmented() throws -> SegmentedDocument { segmenter.segment(try flatten(), mainName: mainName) }
 
     public static func detect(root: URL) throws -> LatexProject {
         let fm = FileManager.default
@@ -69,20 +77,40 @@ public struct LatexProject: Sendable {
         guard let mainFile = main else { throw LatexProjectError.noMainFile }
         let base = mainFile.deletingPathExtension().lastPathComponent
         let hasBbl = fm.fileExists(atPath: mainFile.deletingLastPathComponent().appendingPathComponent(base + ".bbl").path)
-        return LatexProject(root: root, mainFile: mainFile, compilerHint: hint, hasBbl: hasBbl)
+        return LatexProject(root: root, mainFile: mainFile, compilerHint: hint, hasBbl: hasBbl, ownVerbatim: LatexComments.definedVerbatim(under: root))
     }
 
     /// 展开后的完整主文件（注释已去除，正文中的 \input/\include 已内联）
     public func flatten() throws -> String {
         guard let raw = TextFile.read(mainFile) else { throw LatexProjectError.unreadable(mainName) }
-        let text = LatexComments.strip(raw)
+        let text = LatexComments.strip(raw, verbatim: verbatim)
         let sc = LatexScanner(text)
         guard let bd = sc.findBeginDocument() else { return text }
         let preamble = sc.string(0..<bd)
         let body = sc.string(bd..<sc.n)
         var visited: Set<String> = [mainFile.standardizedFileURL.path]
+        let head = expandAbstract(preamble, visited: &visited)
         let expanded = expandIncludes(body, baseDir: mainFile.deletingLastPathComponent(), depth: 0, visited: &visited)
-        return preamble + expanded
+        return head + expanded
+    }
+
+    /// 导言区里引入的文件一般是宏定义，不动；但不少模板把标题和摘要也放在导言区
+    /// （\input{sections/abstract}、\abstract{\input{0_abstract}}），不展开就翻译不到
+    func expandAbstract(_ preamble: String, visited: inout Set<String>) -> String {
+        let include = try! NSRegularExpression(pattern: #"\\(?:input|include)\s*\{([^{}]+)\}"#)
+        let opening = #"\\[A-Za-z]*[Aa]bstract[A-Za-z]*\s*(?:\[[^\]]*\]\s*)?\{\s*$"#
+        var out = "", last = preamble.startIndex
+        for m in include.matches(in: preamble, range: NSRange(preamble.startIndex..., in: preamble)) {
+            guard let whole = Range(m.range, in: preamble), let name = Range(m.range(at: 1), in: preamble),
+                  let url = resolve(String(preamble[name]), baseDir: mainFile.deletingLastPathComponent()), let text = TextFile.read(url) else { continue }
+            let plain = LatexComments.strip(text)
+            guard preamble[..<whole.lowerBound].range(of: opening, options: .regularExpression) != nil || LatexSegmenter.holdsAbstract(plain)
+                    || LatexSegmenter.titleCommand(in: plain) != nil else { continue }
+            out += preamble[last..<whole.lowerBound]
+            out += expandIncludes(String(preamble[whole]), baseDir: mainFile.deletingLastPathComponent(), depth: 0, visited: &visited)
+            last = whole.upperBound
+        }
+        return out + preamble[last...]
     }
 
     static let includeCommands: Set<String> = ["input", "include", "subfile", "subfileinclude"]
@@ -119,7 +147,7 @@ public struct LatexProject: Sendable {
         while i < n {
             let c = b[i]
             if c == LatexScanner.backslash, let (name, j) = sc.commandName(at: i) {
-                if name == "begin", let (env, k) = sc.envName(after: j), LatexComments.verbatimEnvs.contains(env) {
+                if name == "begin", let (env, k) = sc.envName(after: j), verbatim.contains(env) {
                     let end = sc.findEnvEnd(env, from: k, verbatim: true) ?? n
                     out.append(contentsOf: b[i..<end]); i = end; continue
                 }
@@ -139,7 +167,7 @@ public struct LatexProject: Sendable {
                     if let argName, let url = resolve(argName, baseDir: baseDir), !visited.contains(url.standardizedFileURL.path),
                        var sub = TextFile.read(url) {
                         visited.insert(url.standardizedFileURL.path)
-                        sub = LatexComments.strip(sub)
+                        sub = LatexComments.strip(sub, verbatim: verbatim)
                         // 子文件（subfiles 包）只取正文
                         let ssc = LatexScanner(sub)
                         if let bd = ssc.findBeginDocument() {

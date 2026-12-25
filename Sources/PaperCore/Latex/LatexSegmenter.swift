@@ -130,7 +130,11 @@ public final class LatexSegmenter {
     private var nextPH = 1
     private var nextUnit = 1
 
-    public init() {}
+    /// 论文自己定义的代码环境：和 verbatim 一样整个原样保留
+    private let ownVerbatim: Set<String>
+    private func isVerbatim(_ env: String) -> Bool { LatexComments.verbatimEnvs.contains(env) || ownVerbatim.contains(env) }
+
+    public init(ownVerbatim: Set<String> = []) { self.ownVerbatim = ownVerbatim }
 
     /// 对展开后的完整 LaTeX 文本分段
     public func segment(_ text: String, mainName: String) -> SegmentedDocument {
@@ -150,7 +154,65 @@ public final class LatexSegmenter {
         return SegmentedDocument(mainName: mainName, template: template, placeholders: placeholders, units: units)
     }
 
-    // MARK: 导言区：只翻译 \title{...} 和导言区中的 abstract 环境
+    // MARK: 导言区：只翻译 \title{...} 和摘要（abstract 环境，或 \abstract{...}、\reportabstract{...} 这样的命令）
+
+    /// 像一段正文：连续十几个单词，没有宏参数
+    static func isProse(_ s: String) -> Bool {
+        !s.contains("#") && s.range(of: #"(?:[A-Za-z][A-Za-z'’\-]*[,.;:]?\s+){12,}"#, options: .regularExpression) != nil
+    }
+
+    /// 摘要类命令后面的花括号参数（左、右花括号的位置）；参数不是正文的（宏定义）不算
+    static func abstractArgument(_ sc: LatexScanner, name: String, after j: Int, isText: (String) -> Bool = isProse) -> (open: Int, close: Int)? {
+        guard name.range(of: "abstract", options: .caseInsensitive) != nil else { return nil }
+        var k = sc.skipSpaces(j)
+        if k < sc.n, sc.b[k] == LatexScanner.lbrack, let e = sc.matchingBracket(k) { k = sc.skipSpaces(e + 1) }
+        guard k < sc.n, sc.b[k] == LatexScanner.lbrace, let e = sc.matchingBrace(k), isText(sc.string((k + 1)..<e)) else { return nil }
+        return (k, e)
+    }
+
+    /// \abstract{...} 这类命令里的摘要（译文也认）
+    static func abstractCommand(in tex: String) -> String? {
+        let sc = LatexScanner(tex)
+        var i = 0
+        while i < sc.n {
+            guard sc.b[i] == LatexScanner.backslash, let (name, j) = sc.commandName(at: i) else { i += 1; continue }
+            if let (k, e) = abstractArgument(sc, name: name, after: j, isText: { !$0.contains("#") && $0.count > 80 }) { return sc.string((k + 1)..<e) }
+            i = j
+        }
+        return nil
+    }
+
+    /// \title{…}、\icmltitle{…} 里的标题；重新定义 \title 的、里面没有文字的不算
+    static func titleCommand(in tex: String) -> String? {
+        let sc = LatexScanner(tex)
+        var i = 0
+        while i < sc.n {
+            guard sc.b[i] == LatexScanner.backslash, let (name, j) = sc.commandName(at: i) else { i += 1; continue }
+            if name == "title" || name == "icmltitle" {
+                var k = sc.skipSpaces(j)
+                if k < sc.n, sc.b[k] == LatexScanner.lbrack, let e = sc.matchingBracket(k) { k = sc.skipSpaces(e + 1) }
+                if k < sc.n, sc.b[k] == LatexScanner.lbrace, let e = sc.matchingBrace(k) {
+                    let t = sc.string((k + 1)..<e)
+                    if !t.contains("#"), !t.contains("@"), LatexTitle.plain(t).filter(\.isLetter).count >= 4 { return t }
+                }
+            }
+            i = j
+        }
+        return nil
+    }
+
+    /// 这个文件里写着摘要（而不是摘要的格式定义）
+    static func holdsAbstract(_ text: String) -> Bool {
+        let sc = LatexScanner(text)
+        var i = 0
+        while i < sc.n {
+            guard sc.b[i] == LatexScanner.backslash, let (name, j) = sc.commandName(at: i) else { i += 1; continue }
+            if name == "begin", let (env, k) = sc.envName(after: j), env == "abstract", let end = sc.findEnvEnd(env, from: k), isProse(sc.string(k..<end)) { return true }
+            if abstractArgument(sc, name: name, after: j) != nil { return true }
+            i = j
+        }
+        return false
+    }
 
     func processPreamble(_ pre: String) -> String {
         let sc = LatexScanner(pre)
@@ -182,6 +244,13 @@ public final class LatexSegmenter {
                         continue
                     }
                 }
+                if let (k, e) = Self.abstractArgument(sc, name: name, after: j) {
+                    out.append(contentsOf: b[i...k])
+                    out.append(contentsOf: Array(segmentBody(sc.string((k + 1)..<e)).utf8))
+                    out.append(LatexScanner.rbrace)
+                    i = e + 1
+                    continue
+                }
                 out.append(contentsOf: b[i..<j])
                 i = j
                 continue
@@ -212,8 +281,20 @@ public final class LatexSegmenter {
                 if i + 1 < n, b[i + 1] == LatexScanner.lbrack, let e = sc.findDisplayMathEnd(from: i + 2) { i = e + 2; continue }
                 if let (name, j) = sc.commandName(at: i) {
                     if name == "begin", let (env, k) = sc.envName(after: j), isAtomic(env) {
-                        let verb = Self.otherAtomicEnvs.contains(env) && LatexComments.verbatimEnvs.contains(env)
+                        let verb = isVerbatim(env)
                         if let end = sc.findEnvEnd(env, from: k, verbatim: verb) { i = end; continue }
+                    }
+                    // LaTeX3 代码不是文章，原样保留
+                    if name == "ExplSyntaxOn" {
+                        var k = j
+                        while k < n, !(b[k] == LatexScanner.backslash && sc.commandName(at: k)?.0 == "ExplSyntaxOff") { k += 1 }
+                        if k < n, let (_, e) = sc.commandName(at: k) {
+                            flush(i)
+                            result += sc.string(i..<e)
+                            blockStart = e
+                            i = e
+                            continue
+                        }
                     }
                     i = j
                     continue
@@ -246,7 +327,7 @@ public final class LatexSegmenter {
     }
 
     func isAtomic(_ env: String) -> Bool {
-        Self.mathEnvs.contains(env) || Self.captionEnvs.contains(env) || Self.otherAtomicEnvs.contains(env)
+        Self.mathEnvs.contains(env) || Self.captionEnvs.contains(env) || Self.otherAtomicEnvs.contains(env) || ownVerbatim.contains(env)
     }
 
     /// 处理一个块：遮蔽后若包含可翻译文字则生成翻译单元，否则原样保留（其中的图表标题仍会被翻译）
@@ -324,7 +405,7 @@ public final class LatexSegmenter {
                     if name == "begin" || name == "end" {
                         if let (env, k) = sc.envName(after: j) {
                             if name == "begin", isAtomic(env) {
-                                let verb = LatexComments.verbatimEnvs.contains(env)
+                                let verb = isVerbatim(env)
                                 if let end = sc.findEnvEnd(env, from: k, verbatim: verb) {
                                     if Self.captionEnvs.contains(env) {
                                         ph(i..<end) { self.extractCaptions($0) }
@@ -469,7 +550,7 @@ public final class LatexSegmenter {
                         continue
                     }
                 }
-                if name == "begin", let (env2, k) = sc.envName(after: j), LatexComments.verbatimEnvs.contains(env2) {
+                if name == "begin", let (env2, k) = sc.envName(after: j), isVerbatim(env2) {
                     let end = sc.findEnvEnd(env2, from: k, verbatim: true) ?? n
                     out.append(contentsOf: b[i..<end]); i = end; continue
                 }
