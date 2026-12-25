@@ -10,7 +10,7 @@ MODE="${1:-native}"
 APP_NAME="XYZ PaperReader"
 # 软件改过名，Bundle ID 不能改：设置、系统授权和一键更新都认它
 BUNDLE_ID="app.paperreader.mac"
-VERSION="1.4.0"
+VERSION="1.5.0"
 OUT="$ROOT/build"
 APP="$OUT/$APP_NAME.app"
 
