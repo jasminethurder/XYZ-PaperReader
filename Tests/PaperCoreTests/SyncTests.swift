@@ -340,10 +340,12 @@ struct SyncRecordTests {
 
     @Test("只同步认识的文件名；带路径的、别的名字一律不碰")
     func docNames() throws {
-        for ok in ["notes.md", "chat.json", "chats.json", "summary.md", "annotations.original.json", "annotations.supp-2.json", "bilingual.json"] {
+        for ok in ["notes.md", "chat.json", "chats.json", "summary.md", "annotations.original.json", "annotations.supp-2.json", "bilingual.json",
+                   "supplements.json", "supplement.00000001-6F9619FF.pdf", "supplement.00000001-6F9619FF.json"] {
             #expect(SyncDocs.isDoc(ok), "\(ok)")
         }
-        for bad in ["paper.json", "original.pdf", "../notes.md", "a/notes.md", "annotations..json", "annotations.a/b.json", "annotations.a.b.json", ".sync-1", "", "notes.md.bak", "annotations.原文.json"] {
+        for bad in ["paper.json", "original.pdf", "../notes.md", "a/notes.md", "annotations..json", "annotations.a/b.json", "annotations.a.b.json", ".sync-1", "", "notes.md.bak", "annotations.原文.json",
+                    "supplement.1.zh.pdf", "supplement..pdf", "supplement.a/b.pdf", "supplement.1.exe", "annotations.x.pdf"] {
             #expect(!SyncDocs.isDoc(bad), "\(bad)")
         }
         for bad in ["", ".", "..", ".hidden", "a/b", "a\\b", "名字", String(repeating: "a", count: 200)] {

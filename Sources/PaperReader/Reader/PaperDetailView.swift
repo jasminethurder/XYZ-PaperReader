@@ -75,10 +75,16 @@ struct PaperFileStamps: Equatable {
     var originalToken = ""
     var translatedToken = ""
 
-    static func read(_ files: PaperFiles, supplements: [URL]) -> PaperFileStamps {
+    static func read(_ files: PaperFiles) -> PaperFileStamps {
         let fm = FileManager.default
-        let supplementsToken = supplements.map(\.lastPathComponent).joined(separator: "/")
-        func token(_ url: URL) -> String {
+        let supplements = files.supplements
+        func token(_ url: URL, translated: Bool) -> String {
+            // 看中文时，译好的补充材料换成中文的那份：重新翻译后也要重新加载
+            let supplementsToken = supplements.map { s in
+                guard translated, s.isTranslated else { return s.id }
+                let modified = (try? fm.attributesOfItem(atPath: s.translated.path))?[.modificationDate] as? Date
+                return s.id + "@\(modified?.timeIntervalSince1970 ?? 0)"
+            }.joined(separator: "/")
             let a = try? fm.attributesOfItem(atPath: url.path)
             let number = (a?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
             let size = (a?[.size] as? NSNumber)?.uint64Value ?? 0
@@ -89,8 +95,8 @@ struct PaperFileStamps: Equatable {
         s.originalExists = fm.fileExists(atPath: files.originalPDF.path)
         s.translatedExists = fm.fileExists(atPath: files.translatedPDF.path)
         s.bilingualExists = fm.fileExists(atPath: files.bilingual.path)
-        if s.originalExists { s.originalToken = token(files.originalPDF) }
-        if s.translatedExists { s.translatedToken = token(files.translatedPDF) }
+        if s.originalExists { s.originalToken = token(files.originalPDF, translated: false) }
+        if s.translatedExists { s.translatedToken = token(files.translatedPDF, translated: true) }
         return s
     }
 }
@@ -103,7 +109,6 @@ struct PaperDetailView: View {
     var standalone = false
 
     @State private var fileToken = UUID().uuidString
-    @State private var supplementaryPDFs: [URL] = []
     @State private var stamps = PaperFileStamps()
     @FocusState private var searchFocused: Bool
     @AppStorage("reader.navTab") private var navTab = "outline"
@@ -170,9 +175,9 @@ struct PaperDetailView: View {
     private func observed(_ content: some View, _ paper: Paper) -> some View {
         content
             .onAppear {
-                supplementaryPDFs = files.supplementaryPDFs
                 refreshStamps()
                 setup(paper)
+                model.typesetSyncedSupplements(paperId)
             }
             // 从另一台 Mac 同步来、原文还不在这台 Mac 上的论文：停在这篇上一会儿就开始下载（只是在列表里划过不会）
             .task(id: paperId) {
@@ -190,9 +195,9 @@ struct PaperDetailView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .paperSupplementsChanged)) { notification in
                 guard (notification.object as? String) == paperId else { return }
-                supplementaryPDFs = files.supplementaryPDFs
+                fileToken = UUID().uuidString
                 refreshStamps()
-                if mode == .bilingual || (mode == .translated && !paper.translation.hasPDF) { mode = .original }
+                if mode == .translated && !paper.translation.hasPDF { mode = .original }
             }
             // 兜底：下载 / 翻译任务结束、译文状态变化时重新检查文件
             .onChange(of: model.isRunning(paperId, .download)) { refreshStamps() }
@@ -316,10 +321,10 @@ struct PaperDetailView: View {
 
     /// 在 PDF 里找到 AI 引用的那句原文。正在看中文时，高亮译文里对应的那一段
     func showSource(_ quote: String) {
-        let pid = paperId, url = files.originalPDF, token = stamps.originalToken
+        let pid = paperId, url = files.originalPDF, token = stamps.originalToken, supplements = files.supplementaryPDFs
         guard stamps.originalExists else { model.toast("原文 PDF 不在本地，无法定位", error: true); return }
         Task {
-            let pieces = await ParagraphMaps.shared.locate(quote, key: pid + "|" + token, pdf: url)
+            let pieces = await ParagraphMaps.shared.locate(quote, key: pid + "|" + token, pdf: url, appending: supplements)
             guard let pieces, let first = pieces.first else { model.toast("没有在原文里找到这句话（可能被改写过）", error: true); return }
             if mode == .translated, let unit = originalCtl.paragraphs?.unit(page: first.page, index: first.location + first.length / 2) ?? nil,
                let target = translatedCtl.paragraphs?.pieces[unit], !target.isEmpty {
@@ -405,7 +410,7 @@ struct PaperDetailView: View {
     }
 
     func refreshStamps() {
-        let new = PaperFileStamps.read(files, supplements: supplementaryPDFs)
+        let new = PaperFileStamps.read(files)
         if new != stamps { stamps = new }
     }
 
@@ -414,7 +419,7 @@ struct PaperDetailView: View {
         return PDFKitView(url: url, reloadToken: token,
                           controller: ctl, store: store, annotationRevision: store.revision,
                           initialPosition: Self.savedPosition(paper, doc: doc), theme: model.settings.pdfTheme,
-                          scrollPeer: scrollPeer, counterpart: counterpart, supplementaryPDFs: supplementaryPDFs, translated: doc == "translated")
+                          scrollPeer: scrollPeer, counterpart: counterpart, supplementaryPDFs: files.supplementPDFs(translated: doc == "translated"), translated: doc == "translated")
             .overlay {
                 if ctl.isLoading && ctl.pageCount == 0 {
                     ProgressView().controlSize(.small)
@@ -588,10 +593,20 @@ struct PaperDetailView: View {
             Menu {
                 Button("翻译（继续未完成的部分）") { model.translate(paperId) }
                 Button("全部重新翻译") { model.translate(paperId, fresh: true) }
+                if !model.files(paperId).supplements.isEmpty {
+                    Button("只翻译补充材料") { model.translateSupplements(paperId, fresh: SupplementTranslator.pending(model.files(paperId)).isEmpty) }
+                }
+                if !p.hasSource && p.translation.status == .done {
+                    Divider()
+                    Button(p.translation.hasPDF ? "仅重新排版中文 PDF" : "生成中文 PDF") { model.recompile(paperId) }
+                }
                 if p.hasSource && p.translation.status == .done {
                     Divider()
                     Button("仅重新编译中文 PDF") { model.recompile(paperId) }
                     Button("让 Codex 修复编译错误") { model.aiFixCompile(paperId) }
+                    if FileManager.default.fileExists(atPath: model.files(paperId).compileFix.path) {
+                        Button("不再套用 Codex 的编译修复") { model.dropCompileFix(paperId) }
+                    }
                 }
             } label: {
                 Label(p.translation.status == .done ? "已翻译" : "翻译", systemImage: p.translation.status == .done ? "checkmark.seal" : "character.book.closed.zh")
@@ -959,7 +974,7 @@ struct TranslationStatusView: View {
                         Text(e).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460).textSelection(.enabled)
                     }
                     Text(p.hasSource ? "将翻译 LaTeX 源码并重新编译，保留原论文的版式、公式和图表。"
-                         : (p.sourceKind == .webPage ? "网页导入的文章：按网页结构逐段翻译，生成同样版式的中文 PDF 与逐段双语对照。" : "这篇论文没有 LaTeX 源码，将生成逐段双语对照。"))
+                         : (p.sourceKind == .webPage ? "网页导入的文章：按网页结构逐段翻译，生成同样版式的中文 PDF 与逐段双语对照。" : "这篇论文没有 LaTeX 源码：按 PDF 的版面逐段翻译，译文排回原来的位置，公式、图表和参考文献保留原样。扫描版会先识别文字。"))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                     HStack {
                         Button {
@@ -1054,23 +1069,33 @@ struct TranslationStatusView: View {
         guard p.translation.status == .done, !p.translation.hasPDF else { return false }
         // 网页文章的中文 PDF 不经过 TeX，只要翻译完成就会有：没有，就是在别处翻译的
         if p.origin == .web { return true }
-        // 没有 LaTeX 源码的 PDF 只有双语对照，本来就没有中文 PDF
-        guard p.translation.mode != .text else { return false }
+        // 没有 LaTeX 源码的 PDF：以前的版本只有双语对照，也是从译文排一份中文 PDF
+        if p.translation.mode == .text { return true }
         return !FileManager.default.fileExists(atPath: model.files(paperId).buildDir.path)
+    }
+
+    /// 能不能用已有的译文在本机排一份中文 PDF：LaTeX 论文要有 TeX，别的只要原文在
+    func canTypeset(_ p: Paper) -> Bool { p.hasSource ? model.toolchain.hasAny : originalExists }
+
+    func typesetHint(_ p: Paper) -> String {
+        if p.translation.mode == .text, p.origin != .web {
+            return "逐段双语对照可以直接看。也可以按原文的版面排一份中文 PDF：已有的译文对得上就直接用，对不上的段落会让 Codex 补翻。"
+        }
+        return "这篇是在另一台 Mac 上翻译的。逐段双语对照可以直接看；中文 PDF 现在还不同步。" + (canTypeset(p) ? "可以用同步来的译文在本机重新排版一份，不需要重新翻译。" : "")
     }
 
     func syncedTranslation(_ p: Paper) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "character.book.closed.zh").font(.system(size: 40, weight: .light)).foregroundStyle(Palette.accent)
-            Text("译文已经同步过来，中文 PDF 不在这台 Mac 上").font(.title3.weight(.semibold))
-            Text("这篇是在另一台 Mac 上翻译的。逐段双语对照可以直接看；中文 PDF 现在还不同步。" + (p.hasSource && model.toolchain.hasAny ? "这台 Mac 装了 TeX，也可以用同步来的译文在本机重新排版一份，不需要重新翻译。" : ""))
+            Text(p.translation.mode == .text && p.origin != .web ? "这篇还没有排好的中文 PDF" : "译文已经同步过来，中文 PDF 不在这台 Mac 上").font(.title3.weight(.semibold))
+            Text(typesetHint(p))
                 .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
             HStack {
                 if p.translation.hasBilingual {
                     Button { mode = .bilingual } label: { Label("查看双语对照", systemImage: "text.justify.leading").padding(.horizontal, 8) }
                         .buttonStyle(.borderedProminent)
                 }
-                if p.hasSource, model.toolchain.hasAny { Button("在本机生成中文 PDF") { model.recompile(paperId) } }
+                if canTypeset(p) { Button("在本机生成中文 PDF") { model.recompile(paperId) } }
                 if originalExists { Button("阅读原文") { mode = .original } }
             }
             .controlSize(.large)

@@ -8,18 +8,53 @@ public struct PaperFiles: Sendable {
     public var metadata: URL { dir.appendingPathComponent("paper.json") }
     public var originalPDF: URL { dir.appendingPathComponent("original.pdf") }
     public var translatedPDF: URL { dir.appendingPathComponent("translated.pdf") }
-    var supplementsDir: URL { dir.appendingPathComponent("supplements", isDirectory: true) }
-    public var supplementaryPDFs: [URL] {
-        let files = try? FileManager.default.contentsOfDirectory(at: supplementsDir,
-                                                                 includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-        return (files ?? []).filter { $0.pathExtension.lowercased() == "pdf" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    /// 1.3 及更早的版本把补充材料放在这个子文件夹里；现在直接放在论文文件夹，才能跟着同步
+    var oldSupplementsDir: URL { dir.appendingPathComponent("supplements", isDirectory: true) }
+    /// 补充材料的原文件名（文件本身按添加顺序编号）
+    var supplementNames: URL { dir.appendingPathComponent("supplements.json") }
+
+    /// 一份补充材料。`id` 形如 00000001-XXXXXXXX，编号决定接在正文后面的顺序
+    public struct Supplement: Identifiable, Hashable, Sendable {
+        public let id: String
+        public let url: URL
+        public var name: String?
+        public var number = 1
+        public var title: String { name.map { "补充材料：\($0)" } ?? "补充材料 \(number)" }
+        private var dir: URL { url.deletingLastPathComponent() }
+        public var translated: URL { dir.appendingPathComponent("supplement.\(id).zh.pdf") }
+        /// 译文
+        public var segments: URL { dir.appendingPathComponent("supplement.\(id).json") }
+        /// 翻译时的工作目录（断点、日志、识别出来的文字）
+        var work: URL { dir.appendingPathComponent("logs/supplement.\(id)", isDirectory: true) }
+        public var isTranslated: Bool { FileManager.default.fileExists(atPath: translated.path) }
     }
+
+    public var supplements: [Supplement] {
+        let fm = FileManager.default
+        var found: [(String, URL)] = []
+        for n in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            let parts = n.split(separator: ".", omittingEmptySubsequences: false)
+            if parts.count == 3, parts[0] == "supplement", parts[2] == "pdf" { found.append((String(parts[1]), dir.appendingPathComponent(n))) }
+        }
+        for u in (try? fm.contentsOfDirectory(at: oldSupplementsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [] where u.pathExtension.lowercased() == "pdf" {
+            found.append((u.deletingPathExtension().lastPathComponent, u))
+        }
+        guard !found.isEmpty else { return [] }
+        let names = (try? Data(contentsOf: supplementNames)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        return found.sorted { $0.0 < $1.0 }.enumerated().map { Supplement(id: $1.0, url: $1.1, name: names[$1.0], number: $0 + 1) }
+    }
+
+    public var supplementaryPDFs: [URL] { supplements.map(\.url) }
+
+    /// 接在正文后面的补充材料：看中文时有译好的就用译好的（页数和原文一样）
+    public func supplementPDFs(translated: Bool) -> [URL] { supplements.map { translated && $0.isTranslated ? $0.translated : $0.url } }
     public var sourceDir: URL { dir.appendingPathComponent("source", isDirectory: true) }
     public var buildDir: URL { dir.appendingPathComponent("build_zh", isDirectory: true) }
     public var segments: URL { dir.appendingPathComponent("segments.json") }
     public var bilingual: URL { dir.appendingPathComponent("bilingual.json") }
     public var glossary: URL { dir.appendingPathComponent("glossary.json") }
+    /// Codex 修好编译问题时改了哪些地方
+    public var compileFix: URL { dir.appendingPathComponent("compile_fix.json") }
     public var summary: URL { dir.appendingPathComponent("summary.md") }
     public var summaryBrief: URL { dir.appendingPathComponent("summary_brief.json") }
     public var notes: URL { dir.appendingPathComponent("notes.md") }
@@ -174,6 +209,7 @@ public final class LibraryStore: @unchecked Sendable {
             // 若上次运行中途退出，修正“进行中”状态
             if p.translation.status == .running { p.translation.status = .cancelled; p.translation.stage = "已中断" }
             if p.summaryStatus == .running { p.summaryStatus = .cancelled }
+            migrateSupplements(p.id)
             out.papers.append(p)
         }
         return out
@@ -251,18 +287,57 @@ public final class LibraryStore: @unchecked Sendable {
         }
 
         // 在同一目录准备文件，验证后再发布，避免阅读器加载到只复制了一部分的附件。
-        try fm.createDirectory(at: files.supplementsDir, withIntermediateDirectories: true)
+        migrateSupplements(id)
         let token = UUID().uuidString
-        let incoming = files.supplementsDir.appendingPathComponent(".\(token).pdf")
+        let incoming = files.dir.appendingPathComponent(".\(token).pdf")
         defer { try? fm.removeItem(at: incoming) }
         try fm.copyItem(at: source, to: incoming)
         let pageCount = try PaperPDF.read(incoming, name: source.lastPathComponent).pageCount
         try ioQueue.sync {
-            let lastSequence = files.supplementaryPDFs.last.flatMap { Int($0.lastPathComponent.prefix(8)) } ?? 0
-            let filename = String(format: "%08d", lastSequence + 1) + "-\(token).pdf"
-            try fm.moveItem(at: incoming, to: files.supplementsDir.appendingPathComponent(filename))
+            let lastSequence = files.supplements.last.flatMap { Int($0.id.prefix(8)) } ?? 0
+            let stem = String(format: "%08d", lastSequence + 1) + "-\(token)"
+            try fm.moveItem(at: incoming, to: files.dir.appendingPathComponent("supplement.\(stem).pdf"))
+            setSupplementName(source.deletingPathExtension().lastPathComponent, stem, files)
         }
         return pageCount
+    }
+
+    private func setSupplementName(_ name: String?, _ stem: String, _ files: PaperFiles) {
+        var names = (try? Data(contentsOf: files.supplementNames)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        names[stem] = name
+        if let d = try? JSONEncoder().encode(names) { try? d.write(to: files.supplementNames, options: .atomic) }
+    }
+
+    /// 以前放在 supplements 子文件夹里的补充材料挪到论文文件夹，这样才会同步
+    public func migrateSupplements(_ id: String) {
+        let files = files(for: id), fm = FileManager.default
+        guard let old = try? fm.contentsOfDirectory(at: files.oldSupplementsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles), !old.isEmpty else { return }
+        for u in old where u.pathExtension.lowercased() == "pdf" {
+            let stem = u.deletingPathExtension().lastPathComponent
+            guard SyncDocs.isDoc("supplement.\(stem).pdf") else { continue }
+            try? fm.moveItem(at: u, to: files.dir.appendingPathComponent("supplement.\(stem).pdf"))
+        }
+        if ((try? fm.contentsOfDirectory(atPath: files.oldSupplementsDir.path)) ?? ["x"]).filter({ $0 != ".DS_Store" }).isEmpty { try? fm.removeItem(at: files.oldSupplementsDir) }
+    }
+
+    /// 删除一份补充材料（移到废纸篓），返回撤销用的闭包
+    public func removeSupplement(_ stem: String, from id: String) throws -> @Sendable () -> Void {
+        let files = files(for: id), fm = FileManager.default
+        guard let s = files.supplements.first(where: { $0.id == stem }) else { return {} }
+        var moved: [(from: URL, trash: URL)] = []
+        for u in [s.url, s.translated, s.segments] where fm.fileExists(atPath: u.path) {
+            var r: NSURL?
+            try fm.trashItem(at: u, resultingItemURL: &r)
+            if let r { moved.append((u, r as URL)) }
+        }
+        try? fm.removeItem(at: s.work)
+        ioQueue.sync { setSupplementName(nil, stem, files) }
+        BilingualExporter.refreshSupplements(files)
+        return { [self, moved] in
+            for m in moved { try? FileManager.default.moveItem(at: m.trash, to: m.from) }
+            ioQueue.sync { setSupplementName(s.name, stem, files) }
+            BilingualExporter.refreshSupplements(files)
+        }
     }
 
     /// 移到废纸篓（可恢复）

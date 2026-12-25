@@ -195,6 +195,12 @@ struct AddPaperView: View {
             } else if results.isEmpty {
                 Spacer()
                 Text("输入关键词搜索，或选择领域后点「最新」浏览新论文").foregroundStyle(.secondary).font(.system(size: 12))
+                Button("说不清关键词？让 Codex 按意思去找…") {
+                    let q = query, f = collection
+                    dismiss()
+                    DispatchQueue.main.async { model.openScout(folder: f, query: q) }
+                }
+                .buttonStyle(.link).font(.system(size: 12))
                 Spacer()
             } else {
                 List(results, id: \.id.base) { r in

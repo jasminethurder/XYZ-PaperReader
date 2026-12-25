@@ -31,11 +31,13 @@ Written in SwiftUI and PDFKit. Translation, close reading and chat call models t
 ## Features
 
 - **Import**: arXiv links, paper pages, technical reports, blog posts, local PDFs and LaTeX projects.
-- **Translation**: translates the LaTeX source and recompiles it, so the Chinese PDF keeps the layout, math and figures.
+- **Translation**: translates the LaTeX source and recompiles it, so the Chinese PDF keeps the layout, math and figures. PDFs without source, including scans, also get a Chinese PDF, with the translation set in the original positions. Supplementary material is translated too.
 - **Reading**: original, Chinese, side by side and paragraph-by-paragraph bilingual modes, with paragraphs aligned side by side; selection translation, citation cards, tabs, highlights and notes.
-- **Close reading and chat**: one page on the problem, method and limitations; key facts in chat answers carry their source, and a click jumps to it.
+- **Close reading and chat**: one page on the problem, method and limitations; key facts in chat answers carry their source, and a click jumps to it. Add other papers or a whole folder to ask about them together.
+- **Automatic filing**: new papers go into the folder that fits; once enough papers share a direction, they get a new folder of their own. Every step can be undone.
+- **Find papers online**: describe what you want in one sentence; Codex searches the web, each result is checked against arXiv, and you pick what to add.
 - **Research radar** (领域追踪): describe a research direction in one sentence, and recent work worth reading is picked from arXiv, Hugging Face and official blogs.
-- **Library**: folders, tags, auto-organize and ⌘K search over everything; venue, CCF rank and citation counts; citations in GB/T 7714, APA and BibTeX.
+- **Library**: folders, tags and ⌘K search over everything; venue, CCF rank and citation counts; citations in GB/T 7714, APA and BibTeX.
 - **Sync between Macs**: entries, notes, annotations, chats and translation text through iCloud Drive. Off by default.
 
 ## Install
@@ -43,7 +45,7 @@ Written in SwiftUI and PDFKit. Translation, close reading and chat call models t
 1. Download the zip from [Releases](https://github.com/jasminethurder/XYZ-PaperReader/releases/latest), unzip it and drag the app into Applications. It runs on Apple Silicon and Intel and needs macOS 14 or later.
 2. The app is not notarized by Apple, so macOS blocks it on first launch: double-click it once, then click "Open Anyway" at the bottom of System Settings → Privacy & Security. Or run `xattr -dr com.apple.quarantine "/Applications/XYZ PaperReader.app"` in Terminal (if you upgraded from 1.3.0 or earlier, the file may still be called `Paper Reader.app`).
 3. Install and log in to Codex: `npm install -g @openai/codex && codex login`. The ChatGPT desktop app's own codex works too. Without Codex you can still import, read and organize papers. Settings → Codex → 一键检查 (Check) tells you what is missing.
-4. (Recommended) Install TeX for Chinese PDFs: `brew install --cask mactex-no-gui`, or install Tectonic with one click in Settings → 排版 (Typesetting). Without TeX, only the bilingual view is available.
+4. (Recommended) Install TeX for Chinese PDFs: `brew install --cask mactex-no-gui`, or install Tectonic with one click in Settings → 排版 (Typesetting). Without TeX, papers with LaTeX source only have the bilingual view; PDFs without source are not affected.
 
 When a new version is out, 更新 (Update) appears at the bottom of the sidebar; one click installs it.
 
@@ -53,10 +55,13 @@ When a new version is out, 更新 (Update) appears at the bottom of the sidebar;
 2. Open the paper and switch between original, Chinese, side by side and bilingual with ⌘1 – ⌘4.
 3. Select text for a toolbar that highlights, translates, explains or asks.
 4. Click + next to 领域追踪 (Research radar) in the sidebar to add a direction, then 搜索近期精选 (Find recent picks).
+5. To fill out a field, press ⌥⌘N to have Codex find papers, or right-click a folder to search for more papers like the ones in it.
+6. If automatic filing gets something wrong, right-click the folder, choose 编辑 (Edit) and say what belongs in it and what does not; later papers follow that. You can also drag a paper to another folder.
 
 | Action | Shortcut |
 | --- | --- |
 | Quick search: papers, folders, commands, full text | ⌘K |
+| Have Codex find papers online | ⌥⌘N |
 | Switch reading mode | ⌘1 – ⌘4 |
 | Peek at a paragraph in the other language | ⌥-click the paragraph |
 | Back / forward (after following a link or a TOC entry) | ⌘[ / ⌘] |
@@ -67,7 +72,8 @@ When a new version is out, 更新 (Update) appears at the bottom of the sidebar;
 ## Data and privacy
 
 - The library lives in `~/PaperReader Library` by default; you can change it in Settings. Sync is not a backup, so back up a library that matters, and do not place the whole library in a cloud folder.
-- For translation, close reading and chat, the paper's content is sent to the model through Codex.
+- For translation, close reading and chat, the paper's content is sent to the model through Codex. Automatic filing sends titles, abstracts and folder names; you can turn it off in Settings → 通用 (General).
+- When Codex searches for papers online, it is given your sentence, the folder's name and description, and the titles of the public papers in it. Titles of locally imported papers, which may be unpublished, are left out. The results are then matched against your existing folders; that step does not search the web and sends the same data as automatic filing.
 - To look up publication details, the arXiv number is sent to [OpenAlex](https://openalex.org); without a result, the title and first author are sent to [Crossref](https://www.crossref.org) and [OpenReview](https://openreview.net). No account or email is sent, and it can be turned off in Settings → 通用 (General). Local papers without an arXiv number or DOI are only looked up one by one, after you confirm. Results can be wrong; check the official site before relying on them.
 
 ## Demo
@@ -189,6 +195,8 @@ To run the tests, use `swift test` if you have Xcode. With only the Command Line
 SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift test \
   -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
+
+To release a version, run `./scripts/release.sh 1.4.0 "notes"`: it runs the tests, packages the app, pushes, and publishes to GitHub Releases. With `--check` it only checks and packages.
 
 `swift build --product prtool` builds a command-line debugging tool; its usage is at the top of [main.swift](Sources/prtool/main.swift).
 

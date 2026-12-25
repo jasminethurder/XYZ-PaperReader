@@ -196,22 +196,23 @@ public enum SyncProjection {
 /// 论文文件夹里按文件同步的文字内容
 public enum SyncDocs {
     public static let fixed: Set<String> = [
-        "notes.md", "chat.json", "chats.json", "summary.md", "summary_brief.json", "glossary.json", "citation.bib", "bilingual.json", "segments.json",
+        "notes.md", "chat.json", "chats.json", "summary.md", "summary_brief.json", "glossary.json", "citation.bib", "bilingual.json", "segments.json", "compile_fix.json", "supplements.json",
     ]
 
     /// 只有这些名字的文件会被读写。别的设备的记录里出现其它名字（包括带路径的）一律不理
     public static func isDoc(_ name: String) -> Bool {
         if fixed.contains(name) { return true }
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "annotations", parts[2] == "json", !parts[1].isEmpty else { return false }
+        // 标注，和补充材料的 PDF、译文
+        guard parts.count == 3, parts[0] == "annotations" && parts[2] == "json" || parts[0] == "supplement" && ["pdf", "json"].contains(parts[2]), !parts[1].isEmpty else { return false }
         return parts[1].allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 
     /// 翻译的中间结果也存在这些文件里：本机的翻译完成之后才往外写，没翻完的半成品不会盖掉别的设备上的译文
-    public static let translationDocs: Set<String> = ["segments.json", "bilingual.json", "glossary.json"]
+    public static let translationDocs: Set<String> = ["segments.json", "bilingual.json", "glossary.json", "compile_fix.json"]
 
     // 任务进行中会反复改写的内容，等任务结束再同步
-    public static let whileTranslating: Set<String> = ["segments.json", "bilingual.json", "glossary.json", SyncMap.fields + "/" + SyncProjection.translationKey]
+    public static let whileTranslating: Set<String> = ["segments.json", "bilingual.json", "glossary.json", "compile_fix.json", SyncMap.fields + "/" + SyncProjection.translationKey]
     public static let whileSummarizing: Set<String> = ["summary.md"]
     public static let whileBriefing: Set<String> = ["summary_brief.json"]
     public static let whileChatting: Set<String> = ["chat.json", "chats.json"]

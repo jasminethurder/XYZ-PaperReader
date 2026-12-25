@@ -4,6 +4,7 @@ import PaperCore
 /// 针对当前论文的 Codex 对话
 struct ChatView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     let paperId: String
     @Binding var quote: String?
     /// 在 PDF 里找到 AI 引用的那句话
@@ -177,6 +178,8 @@ struct ChatView: View {
         panel.nameFieldStringValue = title.components(separatedBy: CharacterSet(charactersIn: "/:\\\n")).joined(separator: " ").prefix(60) + " 对话.md"
         guard panel.runModal() == .OK, let u = panel.url else { return }
         var out = "# \(title)\n"
+        let refs = s.activeRefs.compactMap { r in model.paper(r.id).map { "- [\(r.number)] \($0.displayTitle)" } }
+        if !refs.isEmpty { out += "\n一起参考的论文：\n\n" + refs.joined(separator: "\n") + "\n" }
         for m in s.messages {
             if m.role == .user {
                 out += "\n## \(m.text)\n"
@@ -201,12 +204,14 @@ struct ChatView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("和这篇论文对话").font(.system(size: 15, weight: .semibold))
-                    Text("Codex 已读入论文全文，回答里会标出处，点一下跳到 PDF 里的原句。也可以在 PDF 中选中文字后按 A 提问。")
+                    let n = session.activeRefs.count
+                    Text(n > 0 ? "和这 \(n + 1) 篇论文对话" : "和这篇论文对话").font(.system(size: 15, weight: .semibold))
+                    Text(n > 0 ? "Codex 会一起读这几篇，回答里标出处和论文编号，[1] 是正在读的这篇。点别的论文的出处，会在新窗口里打开那篇并跳到原句。"
+                         : "Codex 已读入论文全文，回答里会标出处，点一下跳到 PDF 里的原句。也可以在 PDF 中选中文字后按 A 提问；在输入框上面加入别的论文，就能放在一起比较。")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Text("试试这些问题").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
-                ForEach(Prompts.quickQuestions, id: \.0) { q in
+                ForEach(session.activeRefs.isEmpty ? Prompts.quickQuestions : Prompts.compareQuestions, id: \.0) { q in
                     Button {
                         send(q.1)
                     } label: {
@@ -230,6 +235,7 @@ struct ChatView: View {
 
     func composer(_ s: ChatSession) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            ChatRefsBar(session: s)
             if editing != nil {
                 HStack(spacing: 6) {
                     Image(systemName: "pencil")
@@ -305,7 +311,15 @@ struct ChatView: View {
         let pid = paperId
         web.controller.onMessage = { msg in
             let s = model.chatSession(for: pid)
-            if msg["action"] as? String == "source", let q = msg["quote"] as? String { onSource(q); return }
+            if msg["action"] as? String == "source", let q = msg["quote"] as? String {
+                let t = s.target(of: q)
+                guard t.paperId != pid else { onSource(t.text); return }
+                guard model.paper(t.paperId) != nil else { model.toast("这篇论文已不在文献库里", error: true); return }
+                // 别的论文在新窗口里打开，对话留在原处
+                model.windowRequests[t.paperId] = .source(t.text)
+                openWindow(id: "paper", value: t.paperId)
+                return
+            }
             guard let id = msg["id"] as? String, let m = s.messages.first(where: { $0.id == id }) else { return }
             switch msg["action"] as? String {
             case "regenerate":
@@ -349,11 +363,19 @@ struct ChatView: View {
     /// 出处在原文里的页码（找到一个更新一个）
     func pushSources() { web.controller.invoke("setSources", session.sources) }
 
+    /// 编号 → 论文的短名字（只在参考了别的论文时有）
+    func refNames(_ s: ChatSession) -> [String: String] {
+        guard !s.refs.isEmpty else { return [:] }
+        var out = ["1": model.paper(paperId).map(ChatSession.shortName) ?? "本篇"]
+        for (i, r) in s.refs.enumerated() { out["\(i + 2)"] = model.paper(r.id).map(ChatSession.shortName) ?? "已不在库里" }
+        return out
+    }
+
     func push(scroll: Bool) {
         let s = session
         pushedCount = s.messages.count
         let state: [String: Any] = ["messages": s.messages.map(messageDict), "responding": s.isResponding, "status": s.statusText,
-                                    "reasoning": s.streamingReasoning, "scrollToBottom": scroll, "sources": s.sources]
+                                    "reasoning": s.streamingReasoning, "scrollToBottom": scroll, "sources": s.sources, "refs": refNames(s)]
         web.controller.invoke("render", state)
     }
 

@@ -477,6 +477,12 @@ struct PaperContextMenu: View {
             // 不看选中了哪几篇：整个文献库
             Section("整个文献库") { VenueSearchMenuItems() }
         }
+        if ids.count > 1 {
+            Button("一起问 AI（\(ids.count) 篇）…") {
+                let cur = model.selectedPaper?.id
+                model.chatAcross(ids.sorted { ($0 == cur ? 0 : 1, $0) < ($1 == cur ? 0 : 1, $1) })
+            }
+        }
         Menu("移到文件夹") { MoveToFolderItems(ids: ids) }
         if ids.count > 1 { Button("自动归类所选的 \(ids.count) 篇…") { model.organize = OrganizeRequest(paperIds: ids.sorted()) } }
         Menu("同时放入") {

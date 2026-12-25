@@ -195,6 +195,10 @@ enum CodexState: Equatable {
 /// 进度汇报（可在任意线程调用）
 struct JobReporter: Sendable {
     let report: @Sendable (_ stage: String, _ progress: Double, _ detail: String?) -> Void
+
+    @Sendable func push(_ p: PipelineProgress) {
+        report(p.stage, p.fraction, p.total > 0 ? "\(p.done)/\(p.total) 段" + (p.failed > 0 ? "，\(p.failed) 段待重试" : "") : nil)
+    }
 }
 
 @Observable
@@ -249,6 +253,8 @@ final class AppModel {
     var folderDraft: FolderDraft?
     /// 正在自动归类
     var organize: OrganizeRequest?
+    /// 让 Codex 联网找论文的窗口
+    var scout: ScoutRequest?
     var sort: PaperSort = .added {
         didSet { if sort != oldValue { refreezeOpenedOrder() } }
     }
@@ -308,10 +314,16 @@ final class AppModel {
     var liveSummary: [String: String] = [:]
     /// 领域追踪
     let radar = RadarModel()
+    /// 自动归类
+    let filer = AutoFiler()
+    /// 请某篇论文的独立窗口打开后做一件事（跳到 AI 引用的原句）
+    var windowRequests: [String: ReaderSession.Request] = [:]
     /// 文献库内的引用关系
     let links = LibraryLinks()
     /// 下载完成后要翻译的论文（领域追踪里点“加入并翻译”）
     @ObservationIgnored var translateAfterImport: Set<String> = []
+    /// 一次加很多篇时选了不翻译的论文
+    @ObservationIgnored var skipAutoTranslate: Set<String> = []
     @ObservationIgnored var chatSessions: [String: ChatSession] = [:]
     @ObservationIgnored var annotationStores: [String: AnnotationStore] = [:]
     /// 这次启动里已经自动开始下载过原文的论文（失败了不反复重试）
@@ -336,6 +348,7 @@ final class AppModel {
             MainActor.assumeIsolated { self?.reportWriteError(message) }
         }
         radar.app = self
+        filer.app = self
         sync.app = self
         updater.app = self
         // 文献库在后台加载：访问受保护文件夹时 macOS 可能弹窗授权，不能阻塞界面
@@ -514,6 +527,7 @@ final class AppModel {
             readerSessions = [:]
             readerSessionOrder = []
             selection = []
+            filer.reset()
             Task { await reloadLibrary() }
         }
         if settings.proxyMode != old.proxyMode || settings.customProxy != old.customProxy {
@@ -579,6 +593,7 @@ final class AppModel {
         offerUnfinishedDownloads()
         repairTitles()
         updateVenues()
+        offerFiling()
         if !result.recovered.isEmpty {
             toast("\(result.recovered.count) 篇论文的信息文件已损坏，已从备份恢复")
         }
@@ -793,13 +808,14 @@ final class AppModel {
 
     // MARK: 文件夹与标签
 
-    /// 新建文件夹，并把 papers 移进去
-    func addFolder(_ c: PaperCollection, papers ids: Set<String> = []) {
+    /// 新建文件夹，并把 papers 移进去。gather：再让 Codex 从库里找出属于它的论文
+    func addFolder(_ c: PaperCollection, papers ids: Set<String> = [], gather: Bool = false) {
         var c = c
         c.order = (index.folderChildren(of: c.parentId).map(\.order).max() ?? -1) + 1
         index.collections.append(c)
         store.saveIndex(index)
         if !ids.isEmpty { movePapers(ids, to: c.id) }
+        if gather { filer.gather(c.id) }
     }
 
     /// 保存编辑；上级变了就移过去（不能移进自己的下级）
@@ -857,31 +873,6 @@ final class AppModel {
     var unfiledIds: [String] {
         let known = Set(index.collections.map(\.id))
         return papers.filter { known.isDisjoint(with: $0.collections) }.sorted { $0.addedAt > $1.addedAt }.map(\.id)
-    }
-
-    /// 应用自动归类的方案：新建需要的文件夹，把论文移过去；可整体撤销
-    func applyOrganize(_ items: [FolderSuggestion]) {
-        let todo = items.filter { !$0.path.isEmpty && paper($0.paperId) != nil }
-        guard !todo.isEmpty else { return }
-        let before = todo.compactMap { it in paper(it.paperId).map { (it.paperId, $0.collections) } }
-        var created: [String] = []
-        for it in todo {
-            let r = index.ensureFolder(it.path, palette: Palette.collectionColors)
-            created += r.created
-            if let f = r.id { update(it.paperId) { $0.collections = [f] } }
-        }
-        store.saveIndex(index)
-        if grouping == .none { grouping = .folder }
-        sidebar = .all
-        toast("已归类 \(todo.count) 篇" + (created.isEmpty ? "" : "，新建 \(created.count) 个文件夹"), actionLabel: "撤销") { [weak self] in
-            guard let self else { return }
-            for (pid, cols) in before { update(pid) { $0.collections = cols } }
-            // 只删掉这次新建、现在仍然空着的文件夹（从里到外）
-            for f in created.reversed() where index.folderChildren(of: f).isEmpty && !papers.contains(where: { $0.collections.contains(f) }) {
-                index.removeFolder(f)
-            }
-            store.saveIndex(index)
-        }
     }
 
     /// 拖放到文件夹：移动；按住 ⌥ 时同时放入，不离开原来的文件夹
@@ -1302,6 +1293,7 @@ final class AppModel {
                 p.doi = meta.doi
                 p.arxivVersion = meta.id.version
             }
+            self.filer.enqueue(pid)
             try await pdfTask
             // PDF 一到就通知阅读区，不必等源码下载完
             NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
@@ -1315,7 +1307,8 @@ final class AppModel {
             // 预先准备全文（供 AI 使用）
             _ = await Task.detached { PaperText.fullText(files: files) }.value
             let wanted = self.translateAfterImport.remove(pid) != nil
-            if self.settings.autoTranslate || wanted { self.translate(pid) }
+            let skip = self.skipAutoTranslate.remove(pid) != nil
+            if (self.settings.autoTranslate && !skip) || wanted { self.translate(pid) }
             if self.settings.autoSummarize && self.codexState.isReady {
                 switch self.settings.autoSummaryKind {
                 case "detailed": self.summarize(pid)
@@ -1482,13 +1475,68 @@ final class AppModel {
                 let pages = try await Task.detached(priority: .userInitiated) {
                     try targetStore.addSupplement(url, to: paperId)
                 }.value
-                guard store === targetStore, paper(paperId) != nil else { return }
-                NotificationCenter.default.post(name: .paperSupplementsChanged, object: paperId)
-                toast("已附加 \(pages) 页补充材料")
+                guard store === targetStore, let p = paper(paperId) else { return }
+                supplementsChanged(paperId)
+                let message = "已附加 \(pages) 页补充材料"
+                // 正文已经翻译过：补充材料也翻，或者问一声。还没翻译的，翻译正文时会一起翻
+                if p.translation.status == .done, codexState.isReady {
+                    if settings.autoTranslate { toast(message + "，正在翻译"); translateSupplements(paperId) } else {
+                        toast(message, symbol: "paperclip", actionLabel: "翻译") { [weak self] in self?.translateSupplements(paperId) }
+                    }
+                } else { toast(message) }
             } catch {
                 toast("附加补充材料失败：\(error.localizedDescription)", error: true)
             }
         }
+    }
+
+    func supplementsChanged(_ pid: String) {
+        NotificationCenter.default.post(name: .paperSupplementsChanged, object: pid)
+        chatSessions[pid]?.forgetText()
+        sync.noteChange()
+    }
+
+    /// 删除一份补充材料（移到废纸篓，可以撤销）
+    func removeSupplement(_ s: PaperFiles.Supplement, from pid: String) {
+        guard !isRunning(pid, .translate) else { toast("正在翻译，等翻译结束再删除", error: true); return }
+        do {
+            let undo = try store.removeSupplement(s.id, from: pid)
+            supplementsChanged(pid)
+            toast("已删除「\(s.title)」", symbol: "trash", actionLabel: "撤销") { [weak self] in
+                undo()
+                self?.supplementsChanged(pid)
+            }
+        } catch { toast("删除失败：\(error.localizedDescription)", error: true) }
+    }
+
+    /// 翻译补充材料（正文译文不动）。译文已经从别的 Mac 同步来的，只在本机排版，不用 Codex
+    func translateSupplements(_ pid: String, fresh: Bool = false, quiet: Bool = false) {
+        guard let p = paper(pid), !isRunning(pid, .translate) else { return }
+        let files = files(pid), ctx = paperContext(p), cfg = pipelineConfig(fresh: fresh)
+        let list = SupplementTranslator.pending(files, fresh: fresh)
+        guard !list.isEmpty else { return }
+        guard codexState.isReady || list.allSatisfy({ FileManager.default.fileExists(atPath: $0.segments.path) }) else {
+            if !quiet { toast("Codex 未就绪：请先安装并登录 Codex CLI（设置 → Codex）", error: true) }
+            return
+        }
+        runJob(pid, .translate, label: "翻译补充材料", retry: { [weak self] in self?.translateSupplements(pid, fresh: fresh) }) { [weak self] rep in
+            guard let self else { return }
+            let n = try await SupplementTranslator.run(files: files, ctx: ctx, config: cfg, fresh: fresh, makeTranslator: Self.textTranslator(ctx, cfg)) { rep.push($0) }
+            self.supplementsChanged(pid)
+            guard !quiet else { return }
+            if n == 0 { self.toast("补充材料里没有认出可以翻译的英文段落") } else { self.toast("补充材料翻译完成") }
+        }
+    }
+
+    /// 别的 Mac 上译好的补充材料：文字同步来了，中文 PDF 在本机排一份
+    func typesetSyncedSupplements(_ pid: String) {
+        let waiting = files(pid).supplements.filter { !$0.isTranslated && FileManager.default.fileExists(atPath: $0.segments.path) }
+        if !waiting.isEmpty, waiting.count == SupplementTranslator.pending(files(pid)).count { translateSupplements(pid, quiet: true) }
+    }
+
+    nonisolated static func textTranslator(_ ctx: PaperContext, _ cfg: PipelineConfig) -> @Sendable (Prompts.TextKind, [GlossaryEntry]) -> UnitTranslator {
+        let model = cfg.model, effort = cfg.effort
+        return { kind, glossary in CodexUnitTranslator(baseInstructions: Prompts.textTranslationBase(ctx, glossary: glossary, kind: kind), model: model, effort: effort) }
     }
 
     /// 用 Codex 从 PDF 前两页识别标题、作者、摘要、年份
@@ -1515,8 +1563,10 @@ final class AppModel {
     /// 导入完成后按设置自动翻译 / 总结
     func autoProcess(_ pid: String) {
         Task { await detectVenues([pid]) }
+        filer.enqueue(pid)
         let wanted = translateAfterImport.remove(pid) != nil
-        if (settings.autoTranslate || wanted) && codexState.isReady { translate(pid) }
+        let skip = skipAutoTranslate.remove(pid) != nil
+        if ((settings.autoTranslate && !skip) || wanted) && codexState.isReady { translate(pid) }
         if settings.autoSummarize && codexState.isReady {
             switch settings.autoSummaryKind {
             case "detailed": summarize(pid)
@@ -1587,10 +1637,7 @@ final class AppModel {
         }
         runJob(pid, .translate) { [weak self] rep in
             guard let self else { return }
-            let progress: @Sendable (PipelineProgress) -> Void = { pr in
-                let detail = pr.total > 0 ? "\(pr.done)/\(pr.total) 段" + (pr.failed > 0 ? "，\(pr.failed) 段待重试" : "") : nil
-                rep.report(pr.stage, pr.fraction, detail)
-            }
+            let progress: @Sendable (PipelineProgress) -> Void = { rep.push($0) }
             do {
                 let outcome: PipelineOutcome
                 if hasSource {
@@ -1599,10 +1646,7 @@ final class AppModel {
                     }, progress: progress)
                     outcome = try await pipeline.run()
                 } else {
-                    let pipeline = TextModePipeline(files: files, ctx: ctx, config: cfg, makeTranslator: { glossary in
-                        CodexUnitTranslator(baseInstructions: Prompts.plainTranslationBase(ctx, glossary: glossary), model: model, effort: effort)
-                    }, progress: progress)
-                    outcome = try await pipeline.run()
+                    outcome = try await TextModePipeline(files: files, ctx: ctx, config: cfg, makeTranslator: Self.textTranslator(ctx, cfg), progress: progress).run()
                 }
                 self.update(pid) { q in
                     q.translation.status = .done
@@ -1623,6 +1667,15 @@ final class AppModel {
                 NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
                 let title = self.paper(pid)?.titleZh ?? p.title
                 self.toast(outcome.pdf != nil ? "翻译完成：\(title)" : (outcome.message ?? "翻译完成"))
+                // 正文已经能看了，再接着翻补充材料。它没翻成不影响正文
+                if !SupplementTranslator.pending(files, fresh: fresh).isEmpty {
+                    do {
+                        _ = try await SupplementTranslator.run(files: files, ctx: ctx, config: cfg, fresh: fresh, makeTranslator: Self.textTranslator(ctx, cfg), progress: progress)
+                        self.supplementsChanged(pid)
+                    } catch let e where !Task.isCancelled {
+                        self.toast("补充材料没有翻译成功：\(e.localizedDescription)", error: true)
+                    } catch {}
+                }
                 await self.refreshRateLimit()
             } catch {
                 let cancelled = error is CancellationError || (error as? CodexError).map { if case .cancelled = $0 { return true }; return false } ?? false
@@ -1640,7 +1693,8 @@ final class AppModel {
     }
 
     func recompile(_ pid: String) {
-        guard let p = paper(pid), p.hasSource else { return }
+        guard let p = paper(pid) else { return }
+        guard p.hasSource else { retypeset(p); return }
         let files = files(pid)
         let ctx = paperContext(p)
         let cfg = pipelineConfig(fresh: false)
@@ -1662,36 +1716,70 @@ final class AppModel {
         }
     }
 
-    /// 让 Codex 以 agent 方式修复编译错误（可写入 build 目录并运行 TeX）
+    /// 没有 LaTeX 源码的论文：用已有的译文重新排版中文 PDF。以前只有逐段双语、段落对不上的，缺的段落补翻一次
+    private func retypeset(_ p: Paper) {
+        let pid = p.id, files = files(pid), ctx = paperContext(p), cfg = pipelineConfig(fresh: false)
+        let mayTranslate = !p.translation.hasPDF && codexState.isReady
+        runJob(pid, .translate, label: "重新排版", retry: { [weak self] in self?.recompile(pid) }) { [weak self] rep in
+            guard let self else { return }
+            let pipeline = TextModePipeline(files: files, ctx: ctx, config: cfg, makeTranslator: Self.textTranslator(ctx, cfg)) { rep.push($0) }
+            let outcome: PipelineOutcome
+            do { outcome = try await pipeline.renderOnly() } catch let e where mayTranslate && !(e is CancellationError) { outcome = try await pipeline.run() }
+            self.update(pid) { q in
+                q.translation.hasPDF = outcome.pdf != nil
+                q.translation.hasBilingual = true
+                q.translation.totalUnits = outcome.total
+                q.translation.failedUnits = outcome.failed
+                q.translation.updatedAt = Date()
+                q.translation.error = outcome.message
+                if outcome.pdf != nil { q.translation.status = .done }
+            }
+            NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
+            self.toast(outcome.pdf != nil ? "中文 PDF 已排好" : (outcome.message ?? "没能生成中文 PDF"), error: outcome.pdf == nil)
+        }
+    }
+
+    /// 让 Codex 修复编译错误。改好后由应用自己重新编译、检查完整，再把改动存下来，以后重新编译也照样改
     func aiFixCompile(_ pid: String) {
         guard let p = paper(pid), p.hasSource else { return }
-        let files = files(pid)
-        guard let project = try? LatexProject.detect(root: files.sourceDir) else { return }
-        let rel = project.mainFile.relativePath(from: files.sourceDir)
-        let mainDir = files.buildDir.appendingPathComponent(rel).deletingLastPathComponent()
-        let log = TextFile.read(files.compileLog) ?? ""
-        let errors = LatexCompiler.parseErrors(log, mainName: project.mainName).prefix(12).map(\.message).joined(separator: "\n")
-        let engine = paper(pid)?.translation.engine ?? "xelatex"
+        let files = files(pid), ctx = paperContext(p), cfg = pipelineConfig(fresh: false)
         let model = settings.chatModel.isEmpty ? nil : settings.chatModel
         runJob(pid, .translate, label: "修复编译", retry: { [weak self] in self?.aiFixCompile(pid) }) { [weak self] rep in
             guard let self else { return }
-            rep.report("Codex 正在修复编译错误…", -1, nil)
-            var opts = CodexThreadOptions(model: model, baseInstructions: nil, developerInstructions: nil, lean: false)
-            opts.cwd = mainDir
-            opts.sandbox = "workspace-write"
-            let r = try await CodexService.shared.complete(Prompts.fixCompileRequest(mainName: project.mainName, engine: engine, errors: errors.isEmpty ? String(log.suffix(3000)) : errors),
-                                                           options: opts, effort: "medium", timeout: 1800) { ev in
-                if case .status(let s) = ev { rep.report(s, -1, nil) }
+            let pipeline = TranslationPipeline(files: files, ctx: ctx, config: cfg, makeTranslator: { _ in FakeUnitTranslator() }) { pr in
+                rep.report(pr.stage, pr.fraction, nil)
             }
-            let pdf = mainDir.appendingPathComponent((project.mainName as NSString).deletingPathExtension + ".pdf")
-            if LatexCompiler.pageCount(pdf) > 0 {
-                try? FileManager.default.copyReplacing(pdf, to: files.translatedPDF)
-                self.update(pid) { q in q.translation.hasPDF = true; q.translation.status = .done; q.translation.error = nil; q.translation.updatedAt = Date() }
-                NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
-                self.toast("Codex 已修复编译问题")
-            } else {
-                self.toast("Codex 未能修复：\(r.text.prefix(200))", error: true)
+            let outcome = try await pipeline.repairCompile { dir, main, engine, errors in
+                var opts = CodexThreadOptions(model: model, baseInstructions: nil, developerInstructions: nil, lean: false)
+                opts.cwd = dir
+                opts.sandbox = "workspace-write"
+                return try await CodexService.shared.complete(Prompts.fixCompileRequest(mainPath: main, engine: engine.rawValue, errors: errors),
+                                                              options: opts, effort: "medium", timeout: 1800) { ev in
+                    if case .status(let s) = ev { rep.report(s, -1, nil) }
+                }.text
             }
+            self.update(pid) { q in
+                q.translation.hasPDF = true
+                q.translation.status = .done
+                q.translation.error = nil
+                q.translation.revertedUnits = 0
+                q.translation.engine = outcome.engine?.rawValue
+                q.translation.updatedAt = Date()
+            }
+            NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
+            self.toast(outcome.message ?? "Codex 已修复编译问题，以后重新编译也会照样修", detail: outcome.fix.map { "改了 \($0.count) 处。\n\n\($0.note)" })
+        }
+    }
+
+    /// 不再使用 Codex 的编译修复（保留译文，重新编译）
+    func dropCompileFix(_ pid: String) {
+        let u = files(pid).compileFix
+        guard let d = try? Data(contentsOf: u) else { return }
+        try? FileManager.default.removeItem(at: u)
+        sync.noteChange()
+        toast("以后重新编译不再套用 Codex 的修复", symbol: "arrow.uturn.backward", actionLabel: "撤销") { [weak self] in
+            try? d.write(to: u, options: .atomic)
+            self?.sync.noteChange()
         }
     }
 
@@ -1712,7 +1800,7 @@ final class AppModel {
         runJob(pid, .summary) { [weak self] rep in
             guard let self else { return }
             rep.report("读取全文", -1, nil)
-            let text = await Task.detached { PaperText.fullText(files: files) }.value
+            let text = await Task.detached { PaperText.withSupplements(files: files) }.value
             rep.report("Codex 正在精读论文…", -1, nil)
             var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.summaryBase, lean: true)
             opts.reasoningSummary = "none"
@@ -1756,7 +1844,7 @@ final class AppModel {
         runJob(pid, .brief) { [weak self] rep in
             guard let self else { return }
             rep.report("读取全文", -1, nil)
-            let text = await Task.detached { String(PaperText.fullText(files: files).prefix(120_000)) }.value
+            let text = await Task.detached { String(PaperText.withSupplements(files: files).prefix(120_000)) }.value
             rep.report("Codex 正在提炼要点…", -1, nil)
             var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.briefBase, lean: true)
             opts.reasoningSummary = "none"

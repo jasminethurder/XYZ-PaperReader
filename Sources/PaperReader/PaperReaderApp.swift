@@ -139,6 +139,8 @@ struct AppCommands: Commands {
                 model.showAddSheet = true
             }
             .keyboardShortcut("n", modifiers: .command)
+            Button("让 Codex 找论文…") { model.openScout() }
+                .keyboardShortcut("n", modifiers: [.command, .option])
             Button("从剪贴板添加链接") {
                 if let s = NSPasteboard.general.string(forType: .string), AppModel.canAddLink(s) { model.addLink(s) }
                 else { model.toast("剪贴板里没有可添加的链接", error: true) }
@@ -234,6 +236,11 @@ struct PaperWindow: View {
     var body: some View {
         if model.paper(paperId) != nil {
             PaperDetailView(session: session, standalone: true)
+                .onChange(of: model.windowRequests[paperId], initial: true) { _, r in
+                    guard let r else { return }
+                    model.windowRequests[paperId] = nil
+                    session.ask(r)
+                }
                 .overlay(alignment: .bottom) { ToastStack().padding(.bottom, 46) }
         } else {
             ContentUnavailableView(model.libraryLoaded ? "这篇论文已不在文献库中" : "正在加载…", systemImage: "doc.questionmark")

@@ -106,6 +106,7 @@ extension AppModel {
                 }
             }
             // 总结、译文文字变了：阅读区和总结页重新读（笔记、对话、标注各自刷新，不用惊动阅读区）
+            if names.contains(where: { $0.hasPrefix("supplement") }) { NotificationCenter.default.post(name: .paperSupplementsChanged, object: id); chatSessions[id]?.forgetText() }
             if !Set(names).isDisjoint(with: ["summary.md", "summary_brief.json", "bilingual.json", "segments.json"]) {
                 NotificationCenter.default.post(name: .paperFilesChanged, object: id, userInfo: ["sync": true])
             }

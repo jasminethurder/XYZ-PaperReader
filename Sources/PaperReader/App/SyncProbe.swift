@@ -41,8 +41,8 @@ enum SyncProbe {
         }
         var s = AppSettings()
         s.libraryPath = library
-        // v1 是会议和期刊检索的检查、c1 是 Codex 的检查、t1 是一句话新建方向的检查、u1 是一键更新的检查，不开同步
-        s.syncEnabled = !["v1", "c1", "t1", "u1"].contains(env["PR_SYNC_PROBE"] ?? "")
+        // v1 是会议和期刊检索的检查、c1 是 Codex 的检查、t1 是一句话新建方向的检查、u1 是一键更新的检查、f1 是自动归类等功能的检查，不开同步
+        s.syncEnabled = !["v1", "c1", "t1", "u1", "f1"].contains(env["PR_SYNC_PROBE"] ?? "")
         s.syncFolder = folder
         s.autoTranslate = false
         s.autoSummarize = false
@@ -73,6 +73,7 @@ enum SyncProbe {
             case "c1": await c1()
             case "t1": await t1()
             case "u1": await u1()
+            case "f1": await f1()
             default: check("认识这个角色", false, r)
             }
             log(failures == 0 ? "DONE 全部通过" : "DONE 有 \(failures) 条没通过")

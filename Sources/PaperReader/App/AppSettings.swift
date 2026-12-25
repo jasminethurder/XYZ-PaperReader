@@ -10,6 +10,10 @@ struct AppSettings: Codable, Equatable {
     var autoTranslate: Bool = true
     var autoSummarize: Bool = true
     var autoSummaryKind: String = "brief"   // brief / detailed / both
+    /// 新论文自动放进合适的文件夹
+    var autoFile: Bool = true
+    /// 归类时发现几篇论文自成一派，就新建一个领域（文件夹）
+    var autoDomains: Bool = true
     var watchClipboard: Bool = true
     /// 每天自动看一次有没有新版本（只提示，不自动安装）
     var autoCheckUpdates: Bool = true
@@ -116,6 +120,8 @@ struct AppSettings: Codable, Equatable {
         autoTranslate = v(.autoTranslate, d.autoTranslate)
         autoSummarize = v(.autoSummarize, d.autoSummarize)
         autoSummaryKind = v(.autoSummaryKind, d.autoSummaryKind)
+        autoFile = v(.autoFile, d.autoFile)
+        autoDomains = v(.autoDomains, d.autoDomains)
         watchClipboard = v(.watchClipboard, d.watchClipboard)
         autoCheckUpdates = v(.autoCheckUpdates, d.autoCheckUpdates)
         lookupVenues = v(.lookupVenues, d.lookupVenues)

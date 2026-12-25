@@ -134,6 +134,41 @@ public enum Prompts {
         return s
     }
 
+    /// 没有 LaTeX 的文字是从哪里来的
+    public enum TextKind: Sendable, Equatable {
+        /// 网页，或者没法按版面处理的 PDF
+        case plain
+        /// 按版面从 PDF 里取的段落；ocr：扫描页识别出来的
+        case layout(ocr: Bool)
+    }
+
+    public static func textTranslationBase(_ ctx: PaperContext, glossary: [GlossaryEntry], kind: TextKind) -> String {
+        switch kind {
+        case .plain: return plainTranslationBase(ctx, glossary: glossary)
+        case .layout(let ocr): return layoutTranslationBase(ctx, glossary: glossary, ocr: ocr)
+        }
+    }
+
+    /// 从 PDF 版面里取出来的段落：译文要放回原来的位置
+    public static func layoutTranslationBase(_ ctx: PaperContext, glossary: [GlossaryEntry], ocr: Bool) -> String {
+        var s = """
+        你是一名资深的学术论文翻译专家。用户会给出从英文论文 PDF 中逐段提取的文字，请翻译成流畅准确的简体中文，译文会按原来的版面排成中文 PDF。
+
+        论文标题：\(ctx.title)
+
+        规则：
+        1. 输入是若干 <seg id="N">…</seg>，按同样格式逐段输出 <seg id="N">译文</seg>，不要输出其他内容。每段的译文只对应这一段，不要合并、拆分或换行。
+        2. 行内公式和变量在提取时丢了上下标和字体（例如 “xt ∈RH×W” 原本是 $x_t \\in \\mathbb{R}^{H \\times W}$）。根据上下文还原成简单的 LaTeX，写在一对 $ 里；拿不准的照原样保留。普通数字、百分比、单位不要写成公式。
+        3. 章节编号、“Figure 3” 这类编号译成 “图 3”，“Table 2” 译成 “表 2”；引用编号如 [12] 保持原样；段首的 • 或编号保留。
+        4. 模型名、数据集名、方法名、人名和缩写保持英文；译文简洁，符合中文学术写作习惯，不遗漏信息，不加注释。
+        """
+        if ocr { s += "\n5. 这些文字是从扫描页识别出来的，个别字母可能认错：按上下文理解正确的意思再翻译。" }
+        if !glossary.isEmpty {
+            s += "\n\n术语表：\n" + glossary.prefix(80).map { "- \($0.en) → \($0.zh)" }.joined(separator: "\n")
+        }
+        return s
+    }
+
     // MARK: 总结
 
     public static let summaryBase = """
@@ -269,16 +304,22 @@ public enum Prompts {
 
     // MARK: 问答
 
-    public static func chatDeveloper(_ ctx: PaperContext, fullText: String, history: [ChatMessage]) -> String {
+    /// - Parameter others: 一起参考的别的论文（编号从 2 起）
+    public static func chatDeveloper(_ ctx: PaperContext, fullText: String, others: [ChatPaper] = [], history: [ChatMessage]) -> String {
+        let several = others.isEmpty ? "" : """
+
+        - 这次一共给了 \(others.count + 1) 篇论文：[1] 是用户正在读的这篇，其余在【一起参考的论文】里，各有编号。比较时用方法或论文的名字称呼，第一次提到时带上编号，例如“Fast-RUA [2]”；适合用表格对照的就用表格。各篇的设定（任务、数据、模型大小、指标）不同，数字不能直接比时要说明。某一篇没有给全文、材料里找不到依据时直接说明，不要猜。
+        - 几篇一起时，出处要写明是哪一篇：<src>[编号] 原文</src>，例如 <src>[2] we fine-tune a 27B model on expert traces</src>。编号后面的原文仍然必须一字不差。
+        """
         var s = """
-        你是一位耐心、严谨的论文精读助手，正在帮助用户（一名研究者）理解下面这篇论文。
+        你是一位耐心、严谨的论文精读助手，正在帮助用户（一名研究者）理解下面这\(others.isEmpty ? "篇" : "几篇")论文。
         - 默认用简体中文回答；专业术语可附英文。回答要准确、有条理，优先依据论文原文，必要时引用原文的关键句或章节/公式编号。
         - 如果问题超出论文内容，可以结合你的知识回答，但要明确区分“论文中说的”和“你的补充”。
         - 标出依据：说到论文里的关键事实（数据、设定、结论、方法细节）时，在那句话后面紧跟 <src>原文</src>，里面从【论文全文】逐字抄一小段连续的原文（8～25 个英文词或 15～40 个汉字），不改写、不翻译、不加省略号，尽量避开公式和引用命令。界面会把它变成可点击的出处，跳到 PDF 里的那句话，所以必须一字不差。每句话最多一个，整个回答一般 3～8 个；你自己的补充和推测不要加。
         - 使用 Markdown；数学公式用 $…$（行内）或 $$…$$（独立成行）的 LaTeX 语法。
-        - 不要运行命令或修改文件。
+        - 不要运行命令或修改文件。\(several)
 
-        【论文信息】
+        【论文信息】\(others.isEmpty ? "" : "（编号 [1]）")
         标题：\(ctx.title)
         作者：\(ctx.authors.prefix(12).joined(separator: ", "))
         摘要：\(ctx.abstract)
@@ -286,6 +327,14 @@ public enum Prompts {
         【论文全文】
         \(fullText)
         """
+        if !others.isEmpty {
+            s += "\n\n【一起参考的论文】\n"
+            for o in others {
+                s += "\n===== [\(o.number)] \(o.ctx.title) =====\n作者：\(o.ctx.authors.prefix(6).joined(separator: ", "))\n摘要：\(o.ctx.abstract)\n"
+                if let n = o.note { s += "（\(n)）\n" }
+                if !o.text.isEmpty { s += "全文：\n" + o.text + "\n" }
+            }
+        }
         let past = history.filter { !$0.failed && $0.role != .system }.suffix(16)
         if !past.isEmpty {
             s += "\n\n【之前的对话记录（供参考）】\n"
@@ -310,6 +359,15 @@ public enum Prompts {
         ("批判性思考", "请以审稿人的视角，指出这篇论文的主要弱点、可疑之处和可以追问的问题。"),
         ("后续方向", "基于这篇论文，有哪些值得做的后续研究方向？请给出 3~5 个具体的 idea。"),
         ("通俗解释", "请用通俗易懂的语言（像给本科生讲一样）解释这篇论文在做什么。"),
+    ]
+
+    /// 参考了别的论文时的快捷提问
+    public static let compareQuestions: [(String, String)] = [
+        ("方法对比", "请用表格对比这几篇论文的方法：问题设定、核心思路、模型与规模、训练方式、推理方式。最后用两三句话说清各自的本质区别。"),
+        ("实验对比", "对比这几篇论文的实验：用了哪些任务和数据、基线是谁、关键结果如何。哪些数字可以直接比，哪些不能，为什么？"),
+        ("共同点与分歧", "这几篇论文有哪些共同的假设和结论？在哪些问题上的看法或结果互相矛盾？"),
+        ("各自的位置", "把这几篇论文放在一起看，它们分别推进了什么？能不能算同一个方向或范式？还有什么没有解决？"),
+        ("相关工作段落", "请把这几篇论文写成一段英文的 related work（150～200 词），按思路组织而不是逐篇罗列，并附中文对照。"),
     ]
 
     // MARK: 划词
@@ -337,16 +395,20 @@ public enum Prompts {
 
     // MARK: AI 修复编译
 
-    public static func fixCompileRequest(mainName: String, engine: String, errors: String) -> String {
-        """
-        当前目录是一篇被翻译成中文的论文 LaTeX 工程，主文件是 \(mainName)，使用 \(engine) 编译时失败。错误摘要：
+    /// mainPath 是主文件相对于工程目录的路径
+    public static func fixCompileRequest(mainPath: String, engine: String, errors: String) -> String {
+        let main = (mainPath as NSString).lastPathComponent, sub = (mainPath as NSString).deletingLastPathComponent
+        return """
+        当前目录是一篇被翻译成中文的论文 LaTeX 工程，主文件是 \(mainPath)\(sub.isEmpty ? "" : "（要在 \(sub) 目录里编译）")，使用 \(engine) 编译时失败，或者生成的 PDF 不完整。错误摘要：
 
         \(errors.prefix(4000))
 
         请修复导致编译失败的问题：
-        1. 只做最小改动，不要改动正常的中文译文内容，不要删除段落；
-        2. 修改后运行 `\(engine) -interaction=nonstopmode \(mainName)` 验证能生成 PDF（必要时运行两次）；
-        3. 最后简要说明你改了什么。
+        1. 只做让它能编译的最小改动，不要改动正常的中文译文内容，不要删除段落，也不要补充或恢复原文里没有启用的内容（例如注释掉的图）；
+           主文件里“PaperReader：中文支持”那一段是应用加的，里面的字体在这台 Mac 上可用。你的环境里如果加载不了，可以临时换成 fontset=fandol 来验证，最后要改回来；
+        2. 只改 .tex、.sty、.cls、.bib 这类源文件，必要时可以替换出问题的图片；不要改 .aux、.bbl 等编译时生成的文件——应用会在全新的目录里重新套用你的改动再编译一遍，生成的文件不会保留；
+        3. 修改后运行 `\(engine) -interaction=nonstopmode -no-shell-escape \(main)` 验证能生成完整的 PDF（必要时运行两次），页数应当和原论文相近；
+        4. 最后用两三句中文说明你改了什么。
         """
     }
 }

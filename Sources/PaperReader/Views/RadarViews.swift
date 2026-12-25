@@ -527,6 +527,8 @@ struct TopicEditor: View {
     let isNew: Bool
     var onSave: (ResearchTopic) -> Void
     @Environment(\.dismiss) private var dismiss
+    enum FolderChoice: Hashable { case none, new, existing(String) }
+    @State private var folderChoice = FolderChoice.none
     @State private var keywordsText = ""
     @State private var excludesText = ""
     @State private var categoriesText = ""
@@ -618,6 +620,14 @@ struct TopicEditor: View {
                             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.separator))
                         Text("用一两句话写清楚你关心什么，AI 精选和综述都按它来判断。").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
+                    Picker("文献库文件夹", selection: $folderChoice) {
+                        Text("不对应").tag(FolderChoice.none)
+                        let name = topic.name.trimmingCharacters(in: .whitespaces)
+                        // 已经有同名文件夹时，保存时直接用它
+                        Text(name.isEmpty ? "新建同名文件夹" : model.index.findFolder([name]) == nil ? "新建「\(name)」" : "已有的「\(name)」").tag(FolderChoice.new)
+                        ForEach(model.index.folderTree()) { r in Text(model.index.folderPath(r.id)).tag(FolderChoice.existing(r.id)) }
+                    }
+                    Text("从这个方向加入的论文直接放进这个文件夹，文件夹里的论文也都算这个方向的。新建时会从库里收入相关的论文。").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Section("关键词") {
                     VStack(alignment: .leading, spacing: 4) {
@@ -672,6 +682,9 @@ struct TopicEditor: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Section("精选") {
+                    Toggle("让 Codex 也联网搜一遍论文", isOn: $topic.codexSearch)
+                    Text("关键词只能找到用词一样的论文；Codex 按关注点的意思去找，还能找到换了说法的。每次多用一两分钟和一些额度。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                     Stepper("只看最近 \(topic.days) 天", value: $topic.days, in: 1...90)
                     Stepper("每次精选 \(topic.picks) 条", value: $topic.picks, in: 3...40)
                     Toggle("AI 精选和综述时联网搜索补充", isOn: $topic.webSearch)
@@ -689,6 +702,11 @@ struct TopicEditor: View {
                 Button("取消") { model.radar.cancelDraft(); dismiss() }.keyboardShortcut(.cancelAction)
                 Button(isNew ? "添加" : "保存") {
                     commit()
+                    switch folderChoice {
+                    case .none: topic.folderId = nil
+                    case .existing(let f): topic.folderId = f
+                    case .new: topic.folderId = model.folderForTopic(topic)
+                    }
                     onSave(topic)
                     dismiss()
                 }
@@ -698,7 +716,10 @@ struct TopicEditor: View {
             .padding(14)
         }
         .frame(width: 620, height: 680)
-        .onAppear { load(topic) }
+        .onAppear {
+            load(topic)
+            if let f = topic.folderId, model.index.collections.contains(where: { $0.id == f }) { folderChoice = .existing(f) } else if isNew { folderChoice = .new }
+        }
         .onChange(of: model.radar.draftSerial) { _, _ in
             if let t = model.radar.draftResult { load(t) }
         }
@@ -712,9 +733,10 @@ struct TopicEditor: View {
     }
 
     func load(_ t: ResearchTopic) {
-        let id = topic.id
+        let id = topic.id, folder = topic.folderId
         topic = t
         topic.id = id
+        topic.folderId = folder
         keywordsText = t.keywords.joined(separator: ", ")
         excludesText = t.excludes.joined(separator: ", ")
         categoriesText = t.arxivCategories.joined(separator: ", ")

@@ -5,6 +5,10 @@ import PaperCore
 struct OrganizeRequest: Identifiable {
     let id = UUID()
     var paperIds: [String]
+    /// 不给指定的论文归类，而是通看整个文献库，找已经成形、还没单独分出来的领域
+    var discovers = false
+
+    static var discover: OrganizeRequest { OrganizeRequest(paperIds: [], discovers: true) }
 }
 
 /// 自动归类的过程：要求 → Codex 出方案 → 预览、修改 → 应用
@@ -14,29 +18,42 @@ final class OrganizeSession {
     var phase: Phase = .setup
     var hint = ""
     var error: String?
+    /// 不是出错，只是没有结果
+    var note: String?
     var progress = 0
     var items: [FolderSuggestion] = []
+    /// 新领域的定义，应用时写进文件夹
+    var abouts: [[String]: String] = [:]
     /// 正在编辑、还没按回车的文件夹名称
     @ObservationIgnored var drafts: [[String]: String] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    func start(_ model: AppModel, ids: [String]) {
-        let papers = ids.compactMap { model.paper($0) }
-        guard !papers.isEmpty, phase != .running else { return }
+    func start(_ model: AppModel, request: OrganizeRequest) {
+        let papers = request.paperIds.compactMap { model.paper($0) }, all = model.papers
+        guard request.discovers || !papers.isEmpty, phase != .running else { return }
         let index = model.index, interests = model.radar.topics.map(\.name), hint = hint
         let m = model.settings.summaryModel.isEmpty ? nil : model.settings.summaryModel
         phase = .running
         error = nil
+        note = nil
         progress = 0
         task = Task {
             do {
                 // 归类不需要深度思考，用低强度，又快又省额度
-                let plan = try await Organizer.plan(papers: papers, index: index, interests: interests, hint: hint, model: m, effort: "low") { n in
-                    Task { @MainActor in self.progress = n }
-                }
+                let plan = request.discovers
+                    ? try await Organizer.file(fresh: [], papers: all, index: index, interests: interests, wish: hint, model: m, effort: "medium")
+                    : try await Organizer.fileAll(papers, papers: all, index: index, interests: interests, wish: hint, model: m) { n in
+                        Task { @MainActor in self.progress = n }
+                    }
                 guard !Task.isCancelled else { return }
-                items = plan
+                items = Self.items(plan, index: index, papers: all)
+                abouts = Dictionary(plan.domains.map { ($0.path, $0.about) }, uniquingKeysWith: { a, _ in a })
                 drafts = [:]
+                if items.isEmpty {
+                    note = "没有发现需要单独分出来的新领域，现在的文件夹已经分得比较清楚了。"
+                    phase = .setup
+                    return
+                }
                 phase = .preview
                 await model.refreshRateLimit()
             } catch {
@@ -45,6 +62,20 @@ final class OrganizeSession {
                 phase = .setup
             }
         }
+    }
+
+    /// 方案 → 预览里的一行一行。新领域里库内原有的论文也列出来，写明从哪里移来
+    static func items(_ plan: FilingPlan, index: LibraryIndex, papers: [Paper]) -> [FolderSuggestion] {
+        var out = plan.assignments
+        let listed = Set(out.map(\.paperId))
+        let byId = Dictionary(papers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for d in plan.domains {
+            for id in d.members where !listed.contains(id) {
+                let from = byId[id]?.collections.first { c in index.collections.contains { $0.id == c } }.map { index.folderPath($0) }
+                out.append(FolderSuggestion(paperId: id, path: d.path, reason: from.map { "从「\($0)」移来" } ?? "现在未归类"))
+            }
+        }
+        return out
     }
 
     func cancel() {
@@ -70,6 +101,7 @@ final class OrganizeSession {
         guard !path.isEmpty, !n.isEmpty, n != path.last else { return }
         let new = Array(path.dropLast()) + [n]
         for i in items.indices where items[i].path == path { items[i].path = new }
+        if let a = abouts.removeValue(forKey: path), abouts[new] == nil { abouts[new] = a }
         drafts[path] = nil
     }
 
@@ -95,8 +127,8 @@ struct OrganizeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Label("自动归类", systemImage: "wand.and.stars").font(.headline)
-                Text("\(request.paperIds.count) 篇论文").foregroundStyle(.secondary)
+                Label(request.discovers ? "发现新领域" : "自动归类", systemImage: request.discovers ? "sparkles" : "wand.and.stars").font(.headline)
+                Text("\(request.discovers ? model.papers.count : request.paperIds.count) 篇论文").foregroundStyle(.secondary)
                 Spacer()
             }
             switch session.phase {
@@ -113,13 +145,15 @@ struct OrganizeView: View {
     var setup: some View {
         @Bindable var session = session
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Codex 会根据标题和摘要给每篇论文建议一个文件夹，能用已有的就用已有的。方案出来后你可以修改，点「应用」之前不会改动文献库。")
+            Text(request.discovers ? "Codex 会通看整个文献库，找出已经攒够了论文、研究路线又和同一文件夹里其他论文明显不同的一支，建议单独分成一个领域。方案出来后你可以修改，点「应用」之前不会改动文献库。"
+                 : "Codex 会根据标题、摘要和各个文件夹里已有的论文，给每篇论文建议一个文件夹，几篇论文自成一派时会建议新建一个领域。方案出来后你可以修改，点「应用」之前不会改动文献库。")
                 .font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("想怎么分？可以不填，例如：按方法分；HOI 单独一类；只要一层", text: $session.hint, axis: .vertical)
+            TextField(request.discovers ? "想重点看哪里？可以不填，例如：机器人智能体里，自己训练开源模型的单独一类" : "想怎么分？可以不填，例如：按方法分；HOI 单独一类；只要一层", text: $session.hint, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...4)
             if let e = session.error {
                 Label(e, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(.orange).textSelection(.enabled)
             }
+            if let n = session.note { Label(n, systemImage: "checkmark.circle").font(.system(size: 12)).foregroundStyle(.secondary) }
             if !model.codexState.isReady {
                 Label("Codex 未就绪，暂时不能自动归类。可以多选论文后右键「移到文件夹」。", systemImage: "info.circle")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -127,9 +161,9 @@ struct OrganizeView: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("开始") { session.start(model, ids: request.paperIds) }
+                Button("开始") { session.start(model, request: request) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!model.codexState.isReady || request.paperIds.isEmpty)
+                    .disabled(!model.codexState.isReady || (request.paperIds.isEmpty && !request.discovers))
             }
         }
     }
@@ -168,7 +202,7 @@ struct OrganizeView: View {
                 // 不设为默认按钮：在名称框里按回车是确认改名，不应该直接应用
                 Button("应用") {
                     session.commitDrafts()
-                    model.applyOrganize(session.items)
+                    model.applyFiling(FilingPlan(assignments: session.items), abouts: session.abouts, reveal: true)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -211,6 +245,9 @@ struct OrganizeGroup: View {
                 Spacer(minLength: 0)
             }
             .font(.system(size: 13))
+            if let a = session.abouts[path], !a.isEmpty {
+                Text(a).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 22)
+            }
             ForEach(items) { it in
                 if let p = model.paper(it.paperId) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

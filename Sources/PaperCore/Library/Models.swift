@@ -232,14 +232,17 @@ public struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
     public var order: Int
     /// 上级文件夹（nil = 顶层；旧数据没有这个字段）
     public var parentId: String?
+    /// 这个领域收什么、不收什么。自动归类时给 Codex 看（旧数据没有这个字段）
+    public var about: String?
 
-    public init(id: String = UUID().uuidString, name: String, icon: String = "folder", colorHex: String = "#5B7CFA", order: Int = 0, parentId: String? = nil) {
+    public init(id: String = UUID().uuidString, name: String, icon: String = "folder", colorHex: String = "#5B7CFA", order: Int = 0, parentId: String? = nil, about: String? = nil) {
         self.id = id
         self.name = name
         self.icon = icon
         self.colorHex = colorHex
         self.order = order
         self.parentId = parentId
+        self.about = about
     }
 }
 
@@ -551,6 +554,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
 
 public struct ChatHistory: Codable, Sendable {
     public var messages: [ChatMessage] = []
+    /// 一起参考的别的论文
+    public var refs: [ChatReference]?
     public init() {}
 }
 
@@ -559,9 +564,12 @@ public struct ChatConversation: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var messages: [ChatMessage]
     public var updatedAt: Date
+    /// 一起参考的别的论文
+    public var refs: [ChatReference]?
 
-    public init(id: String = UUID().uuidString, messages: [ChatMessage], updatedAt: Date = Date()) {
+    public init(id: String = UUID().uuidString, messages: [ChatMessage], updatedAt: Date = Date(), refs: [ChatReference]? = nil) {
         self.id = id
+        self.refs = refs
         self.messages = messages
         self.updatedAt = updatedAt
     }

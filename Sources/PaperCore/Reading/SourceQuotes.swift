@@ -31,6 +31,14 @@ public enum SourceQuotes {
         return out + untagged(ns.substring(from: cursor))
     }
 
+    /// 几篇论文一起问时，出处前面有论文编号：“[2] 原文” → (2, 原文)
+    public static func numbered(_ quote: String) -> (number: Int, text: String)? {
+        guard let r = quote.range(of: #"^\[\d{1,3}\]\s*"#, options: .regularExpression) else { return nil }
+        let text = String(quote[r.upperBound...])
+        guard !text.isEmpty, let n = Int(quote[r].filter(\.isNumber)) else { return nil }
+        return (n, text)
+    }
+
     /// 回答中途停下时，去掉末尾还没抄完的引文
     public static func dropUnfinished(_ text: String) -> String {
         text.replacingOccurrences(of: #"\s*<src>(?:(?!</?src>)[\s\S])*$"#, with: "", options: .regularExpression)

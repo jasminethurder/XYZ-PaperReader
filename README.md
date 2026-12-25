@@ -29,11 +29,13 @@ macOS 原生论文阅读器：粘贴 arXiv 链接，得到保留原版式的中�
 ## 主要功能
 
 - **导入**：arXiv 链接、论文网页、技术报告、博客、本地 PDF 和 LaTeX 工程。
-- **翻译**：翻译 LaTeX 源码再重新编译，中文 PDF 保留原来的版式、公式和图表。
+- **翻译**：翻译 LaTeX 源码再重新编译，中文 PDF 保留原来的版式、公式和图表。没有源码的 PDF 和扫描版也能生成中文 PDF，译文排在原来的位置上。补充材料一起翻译。
 - **阅读**：原文、中文、左右对照、逐段双语四种模式，对照时按段落对齐；划词翻译、引用卡片、标签页、高亮和批注。
-- **AI 精读和对话**：一页讲清问题、方法和局限；对话里的关键事实带出处，点一下跳到原文。
+- **AI 精读和对话**：一页讲清问题、方法和局限；对话里的关键事实带出处，点一下跳到原文。可以把几篇论文或整个文件夹加进来一起问。
+- **自动归类**：新论文自动放进合适的文件夹；同一路线的论文攒够了，就单独分出一个新领域。每一步都能撤销。
+- **联网找论文**：用一句话说想找哪一类，Codex 联网搜索，逐篇到 arXiv 核对后再由你挑选加入。
 - **领域追踪**：写一句话建一个研究方向，从 arXiv、Hugging Face 和官方博客里挑出最近值得读的。
-- **文献管理**：文件夹、标签、自动归类、⌘K 全库查找；标出会议或期刊、CCF 等级和被引次数；复制 GB/T 7714、APA、BibTeX 引用。
+- **文献管理**：文件夹、标签、⌘K 全库查找；标出会议或期刊、CCF 等级和被引次数；复制 GB/T 7714、APA、BibTeX 引用。
 - **多台 Mac 同步**：经 iCloud 云盘同步条目、笔记、标注、对话和译文文字，默认关闭。
 
 ## 安装
@@ -41,7 +43,7 @@ macOS 原生论文阅读器：粘贴 arXiv 链接，得到保留原版式的中�
 1. 从 [Releases](https://github.com/jasminethurder/XYZ-PaperReader/releases/latest) 下载 zip，解压后把应用拖进「应用程序」。支持 Apple 芯片和 Intel，需要 macOS 14 及以上。
 2. 应用没有经过 Apple 公证，第一次打开会被拦截：先双击一次，再到「系统设置 → 隐私与安全性」底部点「仍要打开」。也可以在终端运行 `xattr -dr com.apple.quarantine "/Applications/XYZ PaperReader.app"`（从 1.3.0 及更早版本升级上来的，文件名可能还是 `Paper Reader.app`）。
 3. 安装并登录 Codex：`npm install -g @openai/codex && codex login`，装了自带 Codex 的 ChatGPT 桌面版也可以。没有 Codex 时仍然可以导入、阅读和管理论文。「设置 → Codex → 一键检查」会说明缺什么。
-4. （推荐）安装 TeX 用来生成中文 PDF：`brew install --cask mactex-no-gui`，或在「设置 → 排版」里一键安装 Tectonic。没有 TeX 时只有逐段双语的视图。
+4. （推荐）安装 TeX 用来生成中文 PDF：`brew install --cask mactex-no-gui`，或在「设置 → 排版」里一键安装 Tectonic。没有 TeX 时，有 LaTeX 源码的论文只有逐段双语的视图；没有源码的 PDF 不受影响。
 
 之后有新版本时，侧边栏底部会出现「更新」，点一下即可。
 
@@ -51,10 +53,13 @@ macOS 原生论文阅读器：粘贴 arXiv 链接，得到保留原版式的中�
 2. 点开论文，用 ⌘1 – ⌘4 切换原文、中文、对照、双语。
 3. 选中文字会弹出工具条，可以高亮、翻译、解释、提问。
 4. 在侧边栏「领域追踪」点 + 新建方向，再点「搜索近期精选」。
+5. 要补齐一个领域的论文，按 ⌥⌘N「让 Codex 找论文」，或右键一个文件夹让 Codex 照着里面的论文去找。
+6. 自动归类不合意时，右键文件夹选「编辑」，写明这个领域收什么、不收什么，之后就按它来；论文也可以直接拖到别的文件夹。
 
 | 操作 | 快捷键 |
 | --- | --- |
 | 快速查找：论文、文件夹、操作、全文 | ⌘K |
+| 让 Codex 联网找论文 | ⌥⌘N |
 | 切换阅读模式 | ⌘1 – ⌘4 |
 | 看一段的译文或原文 | ⌥ 点击段落 |
 | 返回 / 前进（点链接、目录跳转之后） | ⌘[ / ⌘] |
@@ -65,7 +70,8 @@ macOS 原生论文阅读器：粘贴 arXiv 链接，得到保留原版式的中�
 ## 数据和隐私
 
 - 文献库默认在 `~/PaperReader Library`，可以在设置里更改。同步不是备份，重要的文献库请另外备份；也不要把整个文献库直接放进云盘。
-- 翻译、精读、对话时，论文内容经 Codex 发给模型。
+- 翻译、精读、对话时，论文内容经 Codex 发给模型。自动归类时发的是论文标题、摘要和文件夹名称，可以在「设置 → 通用」里关掉。
+- 让 Codex 联网找论文时，发出去的是你写的那句话、文件夹的名称和说明，以及里面公开论文的标题；本地导入的论文可能还没发表，标题不会带上。找完之后会对照已有的文件夹，这一步不联网，发的内容和自动归类一样。
 - 查发表信息时，arXiv 论文的编号会发给 [OpenAlex](https://openalex.org)，没有结果时把标题和第一作者发给 [Crossref](https://www.crossref.org) 和 [OpenReview](https://openreview.net)，不带账号和邮箱，可以在「设置 → 通用」里关掉。没有 arXiv 编号或 DOI 的本地论文，逐篇确认后才会查。查到的信息可能有误，投稿、评奖前请以官网为准。
 
 ## 演示
@@ -187,6 +193,8 @@ Codex 翻译 LaTeX 源码，XeLaTeX 重新编译，得到保留原版式、公�
 SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift test \
   -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
+
+发布新版本：`./scripts/release.sh 1.4.0 "更新说明"`，会依次跑测试、打包、推送并发布到 GitHub Releases；先加 `--check` 可以只检查、不发布。
 
 `swift build --product prtool` 会编译一个命令行调试工具，用法写在 [main.swift](Sources/prtool/main.swift) 开头。
 

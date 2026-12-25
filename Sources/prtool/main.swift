@@ -17,7 +17,9 @@ import PDFKit
 //   prtool graph <文献库目录>                   （星图的数据，只读，不联网）
 //   prtool radar <vla|llm|agentic> [--days 14]   （领域追踪：抓取并按规则排序；--posts 只看文章与新模型，--prompt 打印精选提示词）
 //   prtool topic "一句话" [--revise <方向>]        （一句话新建或修改追踪方向，会调用 Codex，不保存）
-//   prtool organize <文献库目录>                （自动归类试运行，只打印方案）
+//   prtool file <文献库目录> [论文 ID…]          （自动归类 + 发现新领域试运行，默认归类所有未归类的论文，只打印方案；--local 不用 Codex，--discover 通看全库）
+//   prtool scout "要找什么" [--days N] [--effort e]  （让 Codex 联网搜一个领域的论文，并到 arXiv 逐条核对，不加入文献库）
+//   prtool cluster <文献库目录>                 （按用词相近聚类，并用留一法检查本地归类的准确率，不联网）
 //   prtool models
 //   prtool ask "问题" [--model m] [--effort e]
 //   prtool chat <论文目录> "问题" ["追问" …] [--model m] [--effort e]   （和 app 里的论文对话同样的提示词，检查引文能否定位）
@@ -120,12 +122,12 @@ case "build", "translate":
     let t0 = Date()
     // 网页导入的文章走纯文本流水线（按网页结构翻译、排版中文 PDF）
     let outcome: PipelineOutcome
-    if FileManager.default.fileExists(atPath: files.webDocument.path) {
+    if FileManager.default.fileExists(atPath: files.webDocument.path) || !FileManager.default.fileExists(atPath: files.sourceDir.path) {
         var tcfg = cfg
         tcfg.useGlossary = false
-        let text = TextModePipeline(files: files, ctx: context, config: tcfg, makeTranslator: { glossary in
+        let text = TextModePipeline(files: files, ctx: context, config: tcfg, makeTranslator: { kind, glossary in
             if fake { return FakeUnitTranslator() }
-            return CodexUnitTranslator(baseInstructions: Prompts.plainTranslationBase(context, glossary: glossary), model: cfg.model, effort: cfg.effort)
+            return CodexUnitTranslator(baseInstructions: Prompts.textTranslationBase(context, glossary: glossary, kind: kind), model: cfg.model, effort: cfg.effort)
         }, progress: { p in print(String(format: "[%3.0f%%] %@ %d/%d", p.fraction * 100, p.stage, p.done, p.total)) })
         outcome = try await text.run()
     } else {
@@ -449,31 +451,111 @@ case "radar":
         }
     }
 
-case "organize":
-    // prtool organize <文献库目录> [--hint 要求] [--prompt]：让 Codex 给未归类的论文出归类方案（只打印，不改动文献库）
-    guard args.count >= 2 else { fail("用法：prtool organize <文献库目录> [--hint 要求] [--prompt]") }
-    let lib = URL(fileURLWithPath: args[1])
-    let ix = FileManager.default.contents(atPath: lib.appendingPathComponent("library.json").path)
-        .flatMap { try? JSONDecoder().decode(LibraryIndex.self, from: $0) } ?? LibraryIndex()
-    let known = Set(ix.collections.map(\.id))
-    let dirs = (try? FileManager.default.contentsOfDirectory(at: lib.appendingPathComponent("papers"), includingPropertiesForKeys: nil)) ?? []
-    let unfiled = dirs.compactMap { d in FileManager.default.contents(atPath: d.appendingPathComponent("paper.json").path) }
-        .compactMap { try? JSONDecoder.iso.decode(Paper.self, from: $0) }
-        .filter { known.isDisjoint(with: $0.collections) }
-        .sorted { $0.id < $1.id }
-    print("未归类 \(unfiled.count) 篇")
-    if args.contains("--prompt") {
-        print(Prompts.organizeRequest(papers: unfiled, existing: ix.folderTree().map { ix.folderNames($0.id) }, interests: ResearchTopic.defaults.map(\.name), hint: option("--hint") ?? ""))
-    } else if !unfiled.isEmpty {
-        let t0 = Date()
-        let plan = try await Organizer.plan(papers: unfiled, index: ix, interests: ResearchTopic.defaults.map(\.name), hint: option("--hint") ?? "",
-                                            model: option("--model"), effort: option("--effort") ?? "low")
-        for (path, items) in Dictionary(grouping: plan, by: \.path).sorted(by: { $0.key.joined() < $1.key.joined() }) {
-            print("\n" + (path.isEmpty ? "（拿不准）" : path.joined(separator: " / ") + (ix.findFolder(path) == nil ? "  [新建]" : "")))
-            for s in items { print("  - \(unfiled.first { $0.id == s.paperId }!.displayTitle.prefix(80))  ← \(s.reason)") }
-        }
-        print(String(format: "\n用时 %.0f 秒", Date().timeIntervalSince(t0)))
+case "relayout":
+    // prtool relayout <论文目录>：用已有译文重新排版中文 PDF（会改动这个目录，请用副本）
+    let files = PaperFiles(dir: URL(fileURLWithPath: args[1]))
+    let r = try await TextModePipeline(files: files, ctx: ctx(files), config: PipelineConfig(typeset: TypesetOptions(fonts: .detectDefault())), makeTranslator: { _, _ in FakeUnitTranslator() }) { _ in }.renderOnly()
+    print("页数", LatexCompiler.pageCount(files.translatedPDF), "段落", r.total, "没有译文", r.total - (SegmentedDocument.load(files.segments)?.doneCount ?? 0))
+
+case "supplement":
+    // prtool supplement <文献库> <论文 ID> [--add 文件] [--translate] [--fake] [--remove]（会改动文献库，请用副本）
+    let store = LibraryStore(root: URL(fileURLWithPath: args[1])), files = store.files(for: args[2])
+    store.migrateSupplements(args[2])
+    if let f = option("--add") { print("附加页数", try store.addSupplement(URL(fileURLWithPath: f), to: args[2])) }
+    if args.contains("--translate") {
+        let c = ctx(files), fake = args.contains("--fake")
+        let n = try await SupplementTranslator.run(files: files, ctx: c, config: PipelineConfig(typeset: TypesetOptions(fonts: .detectDefault())), fresh: args.contains("--fresh"), makeTranslator: { kind, g -> UnitTranslator in
+            if fake { return FakeUnitTranslator() }
+            return CodexUnitTranslator(baseInstructions: Prompts.textTranslationBase(c, glossary: g, kind: kind), model: nil, effort: "low")
+        }) { p in if p.total == 0 || p.done == p.total { print("  \(p.stage) \(Int(p.fraction * 100))%") } }
+        print("译好", n)
     }
+    if args.contains("--remove"), let s = files.supplements.last {
+        let undo = try store.removeSupplement(s.id, from: args[2])
+        print("删除后", files.supplements.count)
+        undo()
+        print("撤销后", files.supplements.count, files.supplements.map(\.isTranslated))
+    }
+    for s in files.supplements { print(s.id, s.title, s.isTranslated, "页数", LatexCompiler.pageCount(s.url), LatexCompiler.pageCount(s.translated)) }
+    let text = PaperText.withSupplements(files: files)
+    print("全文字数", PaperText.fullText(files: files).count, "加补充材料", text.count, "对照块", (try? JSONDecoder().decode(BilingualExporter.Payload.self, from: Data(contentsOf: files.bilingual)))?.blocks.filter { $0.key?.hasPrefix("s:") == true }.count ?? -1)
+
+case "layout":
+    // prtool layout <PDF> [页码]：打印版面分析结果
+    guard let d = PDFDocument(url: URL(fileURLWithPath: args[1])) else { print("打不开"); exit(1) }
+    let t0 = Date()
+    let lay = PDFLayout.analyze(d)
+    let only = args.count > 2 ? Int(args[2]) : nil
+    print("页数 \(lay.pages.count)，扫描 \(lay.pages.filter(\.scanned).count)，段落 \(lay.blocks.count)，用时 \(Date().timeIntervalSince(t0))")
+    for b in lay.blocks where only == nil || b.frames.contains(where: { $0.page + 1 == only }) {
+        let f = b.frames.map { "p\($0.page + 1)[\(Int($0.rect.minX)),\(Int($0.rect.minY)) \(Int($0.rect.width))x\(Int($0.rect.height)) \($0.lines.count)行]" }.joined(separator: "+")
+        print("\(b.kind.rawValue)\(b.centered ? "*" : "") \(b.size) \(f) | \(b.text.prefix(110)) … \(b.text.suffix(40))")
+    }
+
+case "fixtex":
+    // prtool fixtex <论文目录>：让 Codex 修复编译（会改动这个目录，请用副本）
+    let files = PaperFiles(dir: URL(fileURLWithPath: args[1]))
+    let cfg = PipelineConfig(typeset: TypesetOptions(fonts: .detectDefault()))
+    func pipe() -> TranslationPipeline { TranslationPipeline(files: files, ctx: PaperContext(title: "", authors: [], abstract: "", categories: []), config: cfg, makeTranslator: { _ in FakeUnitTranslator() }) { print("· \($0.stage)") } }
+    if !args.contains("--again") {
+        let r = try await pipe().repairCompile { dir, main, engine, errors in
+            print("—— 交给 Codex 的错误 ——\n\(errors)\n————")
+            var o = CodexThreadOptions(model: nil, baseInstructions: nil, developerInstructions: nil, lean: false)
+            o.cwd = dir
+            o.sandbox = "workspace-write"
+            return try await CodexService.shared.complete(Prompts.fixCompileRequest(mainPath: main, engine: engine.rawValue, errors: errors), options: o, effort: "medium", timeout: 1800).text
+        }
+        print("修复：", r.pdf?.path ?? "没有 PDF", r.message ?? "", "\n改动 \(r.fix?.count ?? 0) 处：", r.fix?.note ?? "")
+        for h in r.fix?.hunks ?? [] { print("@@ \(h.file):\(h.at + 1)\n" + h.old.map { "- " + $0.prefix(160) }.joined(separator: "\n") + "\n" + h.new.map { "+ " + $0.prefix(160) }.joined(separator: "\n")) }
+    }
+    let again = try await pipe().rebuildOnly()
+    print("重新编译：", again.pdf?.path ?? "没有 PDF", again.message ?? "", "页数", LatexCompiler.pageCount(files.translatedPDF), "回退", again.reverted)
+
+case "scout":
+    guard args.count >= 2 else { fail("用法：prtool scout \"要找什么\"") }
+    let t0 = Date()
+    let r = try await PaperScout.search(args[1], examples: [], days: option("--days").flatMap(Int.init), model: option("--model"), effort: option("--effort") ?? "medium") { print("  " + $0) }
+    print("\n\(r.name)：\(r.about)")
+    for it in r.items { print("- \(it.title)\n    \(it.url)  \(Prompts.dateText(it.date))  \(it.source)\n    \(it.tldr ?? "")｜\(it.reason ?? "")") }
+    print("共 \(r.items.count) 条，去掉核对不上的 \(r.dropped) 条，用时 \(Int(Date().timeIntervalSince(t0))) 秒")
+    await CodexService.shared.shutdown()
+
+case "cluster":
+    guard args.count >= 2 else { fail("用法：prtool cluster <文献库目录>") }
+    let lib = LibraryStore(root: URL(fileURLWithPath: args[1])).loadLibrary()
+    let sim = PaperSimilarity(lib.papers)
+    let titles = Dictionary(lib.papers.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { a, _ in a })
+    for (i, g) in sim.clusters(threshold: Double(option("--threshold") ?? "") ?? 0.1).enumerated() {
+        print("── 第 \(i + 1) 组，\(g.count) 篇")
+        for id in g { print("   \((titles[id] ?? id).prefix(90))") }
+    }
+    var right = 0, wrong = 0, unsure = 0
+    for p in lib.papers {
+        guard let own = p.collections.first else { continue }
+        guard let g = sim.folder(for: p.id, index: lib.index, papers: lib.papers, floor: Double(option("--floor") ?? "") ?? 0.17, margin: Double(option("--margin") ?? "") ?? 1.4) else { unsure += 1; continue }
+        if p.collections.contains(g.id) { right += 1 } else { wrong += 1; print("✘ \(p.displayTitle.prefix(60))：\(lib.index.folderPath(own)) → \(lib.index.folderPath(g.id))  \(String(format: "%.3f", g.score))") }
+    }
+    print("留一法：对 \(right)，错 \(wrong)，拿不准 \(unsure)")
+
+case "file":
+    guard args.count >= 2 else { fail("用法：prtool file <文献库目录> [论文 ID…]") }
+    let lib = LibraryStore(root: URL(fileURLWithPath: args[1])).loadLibrary()
+    let all = args.contains("--public") ? lib.papers.filter { $0.origin != .local } : lib.papers
+    let known = Set(lib.index.collections.map(\.id))
+    let wanted = Set(args.dropFirst(2).filter { $0.hasPrefix("arxiv-") || $0.hasPrefix("local-") || $0.hasPrefix("web-") })
+    let fresh = args.contains("--discover") ? [] : all.filter { wanted.isEmpty ? known.isDisjoint(with: $0.collections) : wanted.contains($0.id) }
+    let started = Date()
+    let plan = args.contains("--local") ? Organizer.fileLocally(fresh: fresh, papers: all, index: lib.index)
+        : try await Organizer.file(fresh: fresh, papers: all, index: lib.index, interests: [], model: option("--model"), effort: option("--effort") ?? "low")
+    let byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    for a in plan.assignments { print("· \(byId[a.paperId]?.displayTitle.prefix(70) ?? "") → \(a.path.isEmpty ? "拿不准" : a.path.joined(separator: " / "))  \(a.reason)") }
+    for d in plan.domains {
+        print("\n★ 新领域 \(d.path.joined(separator: " / "))\n  \(d.about)\n  为什么：\(d.reason)")
+        for m in d.members { print("  - \(byId[m]?.displayTitle.prefix(80) ?? "")") }
+    }
+    let r = lib.index.applying(plan, papers: all, palette: [])
+    print("\n会改动 \(r.moves.count) 篇，新建 \(r.created.count) 个文件夹；用时 \(Int(Date().timeIntervalSince(started))) 秒")
+    await CodexService.shared.shutdown()
 
 case "update":
     let current = option("--current") ?? "0"
@@ -508,7 +590,14 @@ case "chat":
     let files = PaperFiles(dir: URL(fileURLWithPath: args[1]))
     guard let doc = PDFDocument(url: files.originalPDF) else { fail("没有 original.pdf") }
     let index = PDFTextIndex(doc)
-    let opts = CodexThreadOptions(model: option("--model"), baseInstructions: Prompts.chatDeveloper(ctx(files), fullText: PaperText.fullText(files: files), history: []), lean: true, webSearch: false)
+    // --with <论文目录,论文目录…>：一起参考的论文
+    let extra = (option("--with") ?? "").split(separator: ",").enumerated().map { k, d in
+        let f = PaperFiles(dir: URL(fileURLWithPath: String(d)))
+        return (number: k + 2, ctx: ctx(f), files: f)
+    }
+    let both = ChatContext.assemble(main: PaperText.withSupplements(files: files), others: extra)
+    for o in both.others { print("[\(o.number)] \(o.ctx.title) \(o.text.count) 字 \(o.note ?? "")") }
+    let opts = CodexThreadOptions(model: option("--model"), baseInstructions: Prompts.chatDeveloper(ctx(files), fullText: both.main, others: both.others, history: []), lean: true, webSearch: false)
     let thread = try await CodexService.shared.startThread(opts)
     var total = 0, located = 0
     for q in questions {
@@ -516,7 +605,10 @@ case "chat":
         let r = try await CodexService.shared.runTurn(threadId: thread, text: Prompts.chatUserMessage(q, quote: nil), model: option("--model"), effort: option("--effort") ?? "low")
         print("\n## \(q)\n\n\(r.text)\n")
         for s in SourceQuotes.extract(r.text) {
-            let page = index.locate(s)?.first.map { $0.page + 1 }
+            // 参考了别的论文时，按编号到那一篇里找
+            let t = SourceQuotes.numbered(s), other = t.flatMap { t in extra.first { $0.number == t.number } }
+            let place = other.flatMap { PDFDocument(url: $0.files.originalPDF) }.map { PDFTextIndex($0) } ?? index
+            let page = place.locate(extra.isEmpty ? s : t?.text ?? s)?.first.map { $0.page + 1 }
             total += 1
             located += page == nil ? 0 : 1
             print("  \(page.map { "第 \($0) 页" } ?? "没有找到")  \(s)")

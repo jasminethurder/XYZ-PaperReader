@@ -327,9 +327,10 @@ final class SyncCoordinator {
     static func docLabel(_ name: String) -> String {
         switch name {
         case "notes.md": return "笔记"
+        case let n where n.hasPrefix("supplement"): return "补充材料"
         case "chat.json", "chats.json": return "对话"
         case "summary.md", "summary_brief.json": return "总结"
-        case "segments.json", "bilingual.json", "glossary.json": return "译文"
+        case "segments.json", "bilingual.json", "glossary.json", "compile_fix.json": return "译文"
         case "citation.bib": return "引用信息"
         default: return name.hasPrefix("annotations.") ? "标注" : name
         }

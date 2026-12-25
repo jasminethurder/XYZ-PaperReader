@@ -242,8 +242,9 @@ final class RadarModel {
     func libraryPapers(_ t: ResearchTopic) -> [Paper] {
         guard let app else { return [] }
         let matcher = TopicMatcher(t)
+        let scope = t.folderId.map { app.index.folderScope($0) } ?? []
         return app.papers.filter { p in
-            if p.tags.contains(t.name) { return true }
+            if p.tags.contains(t.name) || !scope.isDisjoint(with: p.collections) { return true }
             guard !matcher.isEmpty else { return false }
             let text = p.title + " ; " + (p.titleZh ?? "")
             if matcher.excluded(text + " ; " + p.abstract) { return false }
@@ -288,12 +289,31 @@ final class RadarModel {
         let model = app.settings.summaryModel.isEmpty ? nil : app.settings.summaryModel
         let effort = app.settings.summaryEffort
         running[id] = "正在搜索…"
+        // 联网搜索时只带公开论文的标题
+        let examples = papers.filter { $0.origin != .local }.sorted { $0.addedAt > $1.addedAt }.map(\.displayTitle)
         tasks[id] = Task { [weak self] in
-            let harvest = await RadarEngine.collect(topic: t, state: prior, library: library, cacheDir: store.cacheDir) { stage in
+            // 按关键词找和让 Codex 自己去找同时进行
+            async let scouting: Result<PaperScout.Report, Error>? = {
+                guard ai, t.codexSearch else { return nil }
+                do {
+                    return .success(try await PaperScout.search("方向：\(t.name)\n\(t.focus)", examples: examples, days: t.days, limit: 12, exclude: Set(prior.dismissed), model: model, effort: effort) { stage in
+                        Task { @MainActor in if self?.running[id] != nil { self?.running[id] = stage } }
+                    })
+                } catch { return .failure(error) }
+            }()
+            var harvest = await RadarEngine.collect(topic: t, state: prior, library: library, cacheDir: store.cacheDir) { stage in
                 Task { @MainActor in if self?.running[id] != nil { self?.running[id] = stage } }
             }
+            let scouted = await scouting
             guard let self, !Task.isCancelled else { self?.running[id] = nil; return }
             var warnings = harvest.warnings
+            switch scouted {
+            case .success(let r):
+                harvest.candidates = PaperScout.merge(r.items, into: harvest.candidates, topic: t, library: library, exclude: Set(prior.dismissed))
+                harvest.stats.append("Codex 搜索 \(r.items.count)")
+            case .failure(let e): warnings.append("Codex 联网搜索没有成功：\(e.localizedDescription)")
+            case nil: break
+            }
             var picks = RadarEngine.ruleBasedPicks(harvest.candidates, count: t.picks)
             var overview: String?
             var usedAI = false
@@ -307,7 +327,14 @@ final class RadarModel {
                                                                    options: opts, effort: effort, outputSchema: Prompts.radarSchema,
                                                                    timeout: 900, idleTimeout: 240)
                     guard let c = Prompts.parseRadar(r.text) else { throw PipelineError.aborted("Codex 返回的内容无法解析") }
-                    let chosen = RadarEngine.applyCuration(c, candidates: cands, library: library, exclude: Set(prior.dismissed), limit: t.picks)
+                    var chosen = RadarEngine.applyCuration(c, candidates: cands, library: library, exclude: Set(prior.dismissed), limit: t.picks)
+                    // 联网补充的内容里，模型可能写错 arXiv 编号：核对过再显示
+                    let extra = chosen.filter { $0.arxivId != nil && $0.matched == ["联网搜索"] }
+                    if !extra.isEmpty {
+                        let ok = await PaperScout.verify(extra.map { .init(title: $0.title, url: $0.url, date: "", source: $0.source, tldr: $0.tldr ?? "", reason: $0.reason ?? "") }).items
+                        let bad = Set(extra.map(\.id)), taken = Set(chosen.map(\.id)).subtracting(bad)
+                        chosen = chosen.filter { !bad.contains($0.id) } + ok.filter { !taken.contains($0.id) && !library.arxivIds.contains($0.arxivId ?? "") }.map { var it = $0; it.aiScore = 4; return it }
+                    }
                     if chosen.isEmpty {
                         warnings.append("AI 没有挑出值得推荐的内容，下面按规则排序")
                     } else {
@@ -433,10 +460,12 @@ final class RadarModel {
     func addToLibrary(_ itemId: String, in topicId: String, translate: Bool = false) {
         guard let app, let it = item(itemId, in: topicId), let t = topic(topicId) else { return }
         let pid: String?
+        // 有对应的文件夹就直接放进去，没有的话由自动归类处理
+        let folder = t.folderId.flatMap { f in app.index.collections.contains { $0.id == f } ? f : nil }
         if let a = it.arxivId {
-            pid = app.addArxiv(a, reveal: false)
+            pid = app.addArxiv(a, collection: folder, reveal: false)
         } else {
-            pid = app.addWebPage(it.url, reveal: false)
+            pid = app.addWebPage(it.url, collection: folder, reveal: false)
         }
         guard let pid else { return }
         if translate {

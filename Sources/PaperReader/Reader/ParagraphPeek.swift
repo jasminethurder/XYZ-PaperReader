@@ -13,18 +13,18 @@ actor ParagraphMaps {
     static let shared = ParagraphMaps()
     private var cache: [String: Entry] = [:]
     private var running: [String: Task<Entry?, Never>] = [:]
-    /// 全文索引（找 AI 引用的原文用），只留最近两份
+    /// 全文索引（找 AI 引用的原文用），只留最近几份
     private var indexes: [(key: String, index: PDFTextIndex)] = []
 
     /// 在 PDF 里找一句话；找不到返回 nil
-    func locate(_ quote: String, key: String, pdf: URL) -> [ParagraphMap.Piece]? {
+    func locate(_ quote: String, key: String, pdf: URL, appending supplements: [URL] = []) -> [ParagraphMap.Piece]? {
         if let i = indexes.firstIndex(where: { $0.key == key }) {
             return indexes[i].index.locate(quote)
         }
-        guard let doc = PDFDocument(url: pdf) else { return nil }
+        guard let doc = supplements.isEmpty ? PDFDocument(url: pdf) : (try? PaperPDF.document(at: pdf, appending: supplements)) ?? PDFDocument(url: pdf) else { return nil }
         let index = PDFTextIndex(doc)
         indexes.append((key, index))
-        if indexes.count > 2 { indexes.removeFirst() }
+        if indexes.count > 5 { indexes.removeFirst() }
         return index.locate(quote)
     }
 

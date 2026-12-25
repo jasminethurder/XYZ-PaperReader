@@ -287,6 +287,8 @@ final class QuickOpenState {
                 add("translate", "character.bubble", "翻译为中文", "⇧⌘T", also: name) { model.translate(p.id) }
             } else if p.hasSource {
                 add("recompile", "arrow.triangle.2.circlepath", "重新编译中文 PDF", also: name + "（不重新翻译）") { model.recompile(p.id) }
+            } else {
+                add("recompile", "doc.richtext", p.translation.hasPDF ? "重新排版中文 PDF" : "生成中文 PDF", also: name) { model.recompile(p.id) }
             }
             // 已经有精读了就不放在这里：误按一下回车会重新生成，把原来的覆盖掉
             if !FileManager.default.fileExists(atPath: model.files(p.id).summary.path) {
@@ -306,6 +308,8 @@ final class QuickOpenState {
         add("folder-new", "folder.badge.plus", "新建文件夹…") { openMain(); model.folderDraft = FolderDraft() }
         let unfiled = model.unfiledIds
         if !unfiled.isEmpty { add("organize", "wand.and.stars", "自动归类未归类的论文…", also: "\(unfiled.count) 篇，按标题和摘要建议文件夹") { openMain(); model.organize = OrganizeRequest(paperIds: unfiled) } }
+        if model.papers.count >= 6 { add("discover", "sparkles", "发现新领域…", also: "通看全库，把自成一派的论文单独分出来") { openMain(); model.organize = .discover } }
+        add("scout", "globe", "让 Codex 找论文…", also: "用一句话说明想找哪一类，联网搜索") { openMain(); model.openScout() }
         if model.venueSweep == nil {
             let fresh = model.venueSearchTargets(.unsearched).count
             if fresh > 0 { add("venue-sweep", "checkmark.seal", "检索会议和期刊：还没检索过的 \(fresh) 篇", also: "OpenAlex、Crossref、OpenReview 都查一遍") { openMain(); model.searchVenues(.unsearched) } }

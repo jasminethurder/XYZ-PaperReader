@@ -35,6 +35,8 @@ public enum BilingualExporter {
         public var state: String?
         /// 稳定的块标识（用于高亮定位）
         public var key: String?
+        /// 这一块是普通文字（公式写在 $…$ 里），不是 LaTeX：接在 LaTeX 论文后面的补充材料
+        public var plain: Bool?
     }
 
     public struct Payload: Codable, Sendable {
@@ -46,6 +48,8 @@ public enum BilingualExporter {
         public var labels: [String: String] = [:]
         public var cites: [String: String] = [:]
         public var plain = false
+        /// 文字里的 $…$ 是公式
+        public var math: Bool?
     }
 
     public static func export(_ doc: SegmentedDocument, to url: URL, sourceDir: URL, buildDir: URL) {
@@ -68,10 +72,52 @@ public enum BilingualExporter {
     /// 把对照内容写进文件。和已有的一样（或者只差在图片路径是另一台 Mac 上的写法）就不动文件：
     /// 重新编译不会平白多出一次“改动”，让别的 Mac 再收一遍。
     public static func write(_ payload: Payload, to url: URL) {
+        var payload = payload
+        // 补充材料的译文接在最后，跟着正文一起写
+        payload.blocks.removeAll { $0.key?.hasPrefix(supplementKey) == true }
+        for s in PaperFiles(dir: url.deletingLastPathComponent()).supplements { payload.blocks += supplementBlocks(s) }
         guard let data = try? JSONEncoder().encode(payload) else { return }
         let dir = url.deletingLastPathComponent()
         if let old = try? Data(contentsOf: url), JSONFile.sameContent(localized(old, paperDir: dir), localized(data, paperDir: dir)) { return }
         try? data.write(to: url, options: .atomic)
+    }
+
+    static let supplementKey = "s:"
+
+    /// 一份补充材料的对照内容（还没翻译时为空）。单元编号留空：它们不在正文的 PDF 里
+    static func supplementBlocks(_ s: PaperFiles.Supplement) -> [Block] {
+        guard let doc = SegmentedDocument.load(s.segments) else { return [] }
+        let key = supplementKey + s.id + ":"
+        var out = [Block(t: "raw", kind: "divider", en: s.title, key: key + "0", plain: true)]
+        out += layoutBlocks(doc).map { b in
+            var b = b
+            b.key = key + "\(b.id ?? 0)"
+            b.id = nil
+            b.plain = true
+            if b.t == "title" { b.t = "u"; b.kind = "h2" }
+            return b
+        }
+        return out
+    }
+
+    /// 补充材料翻译完、删掉以后，更新已有的对照内容
+    public static func refreshSupplements(_ files: PaperFiles) {
+        guard let d = try? Data(contentsOf: files.bilingual), let p = try? JSONDecoder().decode(Payload.self, from: d) else { return }
+        write(p, to: files.bilingual)
+    }
+
+    /// 按版面翻译的 PDF：标题、小节、段落、图注
+    static func layoutBlocks(_ doc: SegmentedDocument) -> [Block] {
+        doc.units.map { u in
+            let kind: String
+            switch u.kind {
+            case .title: kind = "h2"
+            case _ where u.role == TransUnit.heading: kind = u.source.range(of: #"^\s*(?:\d{1,2}|[A-Z])\.\d"#, options: .regularExpression) != nil ? "h3" : "h2"
+            case .caption: kind = "caption"
+            default: kind = "plain"
+            }
+            return Block(t: u.kind == .title ? "title" : "u", id: u.id, kind: kind, en: u.source, zh: u.state == .done ? u.translation : nil, state: u.state.rawValue, key: "u\(u.id)")
+        }
     }
 
     static func parseAux(_ aux: String) -> ([String: String], [String: String]) {

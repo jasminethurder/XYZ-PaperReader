@@ -27,13 +27,37 @@ public enum PaperText {
         return String(text.prefix(maxChars))
     }
 
+    /// 每页的文字。扫描页没有文字层，用系统的文字识别
     public static func pdfText(_ url: URL, maxPages: Int = 80) -> String {
         guard let doc = PDFDocument(url: url) else { return "" }
         var parts: [String] = []
         for i in 0..<min(doc.pageCount, maxPages) {
-            if let s = doc.page(at: i)?.string { parts.append("[第 \(i + 1) 页]\n" + s) }
+            autoreleasepool {
+                guard let page = doc.page(at: i) else { return }
+                var s = page.string ?? ""
+                if s.filter({ !$0.isWhitespace }).count < 40, PDFLayout.hasInk(page) { s = PDFLayout.recognize(page, index: i).map(\.text).joined(separator: "\n") }
+                if !s.isEmpty { parts.append("[第 \(i + 1) 页]\n" + s) }
+            }
         }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// 正文加上补充材料的文字，给 AI 用
+    public static func withSupplements(files: PaperFiles) -> String {
+        var out = fullText(files: files), room = maxChars
+        for s in files.supplements {
+            let cache = s.work.appendingPathComponent("fulltext.txt")
+            var t = TextFile.read(cache) ?? ""
+            if t.isEmpty {
+                t = pdfText(s.url)
+                try? FileManager.default.ensureDirectory(s.work)
+                try? TextFile.write(t, to: cache)
+            }
+            guard !t.isEmpty, room > 2000 else { continue }
+            out += "\n\n===== \(s.title) =====\n" + t.prefix(room)
+            room -= t.count
+        }
+        return out
     }
 
     /// 把 PDF 文本切成段落（启发式）
@@ -65,16 +89,16 @@ public enum PaperText {
     }
 }
 
-/// 无 LaTeX 源码时的翻译：从 PDF 提取段落，生成双语对照
+/// 无 LaTeX 源码时的翻译：按 PDF 的版面（或网页的结构）逐段翻译，生成双语对照和同样版面的中文 PDF
 public final class TextModePipeline: @unchecked Sendable {
     let files: PaperFiles
     let ctx: PaperContext
     var config: PipelineConfig
-    let makeTranslator: @Sendable ([GlossaryEntry]) -> UnitTranslator
+    let makeTranslator: @Sendable (Prompts.TextKind, [GlossaryEntry]) -> UnitTranslator
     let progress: @Sendable (PipelineProgress) -> Void
 
     public init(files: PaperFiles, ctx: PaperContext, config: PipelineConfig,
-                makeTranslator: @escaping @Sendable ([GlossaryEntry]) -> UnitTranslator,
+                makeTranslator: @escaping @Sendable (Prompts.TextKind, [GlossaryEntry]) -> UnitTranslator,
                 progress: @escaping @Sendable (PipelineProgress) -> Void) {
         self.files = files
         self.ctx = ctx
@@ -85,9 +109,58 @@ public final class TextModePipeline: @unchecked Sendable {
 
     public func run() async throws -> PipelineOutcome {
         if let web = WebDocument.load(files.webDocument) { return try await runWeb(web) }
+        if let r = try await translator.run() { return finish(r) }
+        return try await runPlain()
+    }
+
+    /// 用已有的译文重新排版中文 PDF，不翻译（改了字体，或者译文是从别的 Mac 同步来的）
+    public func renderOnly() async throws -> PipelineOutcome {
+        if let web = WebDocument.load(files.webDocument) {
+            guard let doc = SegmentedDocument.load(files.segments) else { throw PipelineError.aborted("还没有翻译结果") }
+            let done = Dictionary(doc.units.filter { $0.state == .done }.map { ($0.source, $0.translation ?? "") }, uniquingKeysWith: { a, _ in a })
+            let translations = Dictionary(web.translatableItems.compactMap { it in done[it.text].map { (it.key, $0) } }, uniquingKeysWith: { a, _ in a })
+            guard !translations.isEmpty else { throw PipelineError.aborted("已有的译文和这份网页对不上，需要重新翻译") }
+            progress(PipelineProgress(stage: "排版中文 PDF", fraction: 0.5))
+            try WebPDFRenderer.render(web, imagesDir: files.webImagesDir, translations: translations, to: files.translatedPDF)
+            var outcome = PipelineOutcome()
+            outcome.pdf = files.translatedPDF
+            outcome.total = doc.units.count
+            outcome.failed = doc.units.filter { $0.state == .failed }.count
+            return outcome
+        }
+        guard let r = try await translator.run(renderOnly: true) else { throw PipelineError.aborted("这份 PDF 的版面没法重新排版") }
+        if r.pdf == nil { throw PipelineError.aborted("排版中文 PDF 失败：\(r.problem ?? "")") }
+        return finish(r)
+    }
+
+    private var translator: PDFTranslator {
+        PDFTranslator(work: files, source: files.originalPDF, output: files.translatedPDF, ctx: ctx, config: config, makeTranslator: makeTranslator, progress: progress)
+    }
+
+    private func finish(_ r: PDFTranslator.Result) -> PipelineOutcome {
+        var payload = BilingualExporter.Payload(blocks: BilingualExporter.layoutBlocks(r.doc), macros: [:], images: [:], baseURL: files.dir.absoluteString)
+        payload.plain = true
+        payload.math = true
+        BilingualExporter.write(payload, to: files.bilingual)
+        var outcome = PipelineOutcome()
+        outcome.pdf = r.pdf
+        outcome.total = r.doc.units.count
+        outcome.failed = r.doc.units.filter { $0.state == .failed }.count
+        outcome.titleZh = r.doc.units.first { $0.kind == .title && $0.state == .done }?.translation.map(InlineMath.plain)
+        // “摘要”标题后面的那一段
+        if let k = r.layout.blocks.firstIndex(where: { $0.kind == .heading && $0.text.lowercased().hasPrefix("abstract") }), k + 1 < r.doc.units.count, r.layout.blocks[k + 1].kind == .body {
+            outcome.abstractZh = r.doc.units[k + 1].translation.map(InlineMath.plain)
+        }
+        if let p = r.problem { outcome.message = "已生成双语对照，但中文 PDF 排版失败：\(p)" }
+        progress(PipelineProgress(stage: "完成", fraction: 1, done: r.doc.doneCount, total: r.doc.units.count, failed: outcome.failed))
+        return outcome
+    }
+
+    /// 版面认不出来（或者不是英文）：退回逐段双语对照
+    func runPlain() async throws -> PipelineOutcome {
         progress(PipelineProgress(stage: "提取 PDF 文本", fraction: 0.03))
         let paragraphs = PaperText.pdfParagraphs(files.originalPDF)
-        guard !paragraphs.isEmpty else { throw PipelineError.aborted("无法从 PDF 中提取文本（可能是扫描版）") }
+        guard !paragraphs.isEmpty else { throw PipelineError.aborted("这份 PDF 里没有认出可以翻译的文字") }
         var units: [TransUnit] = []
         var template = ""
         for (k, p) in paragraphs.enumerated() {
@@ -104,7 +177,7 @@ public final class TextModePipeline: @unchecked Sendable {
         }
         var cfg = config
         cfg.plainText = true
-        let pipeline = TranslationPipeline(files: files, ctx: ctx, config: cfg, makeTranslator: makeTranslator, progress: progress)
+        let pipeline = TranslationPipeline(files: files, ctx: ctx, config: cfg, makeTranslator: { [makeTranslator] in makeTranslator(.plain, $0) }, progress: progress)
         // 与 LaTeX 模式一样先提取术语表，保证全文译名统一
         progress(PipelineProgress(stage: "提取术语表", fraction: 0.04))
         let glossary = await pipeline.loadOrBuildGlossary(doc: doc)
@@ -119,7 +192,7 @@ public final class TextModePipeline: @unchecked Sendable {
         var outcome = PipelineOutcome()
         outcome.total = doc.units.count
         outcome.failed = doc.units.filter { $0.state == .failed }.count
-        outcome.message = "这篇论文没有 LaTeX 源码，已生成逐段双语对照（不含排版后的中文 PDF）。"
+        outcome.message = "这份 PDF 的版面没有认清楚，只生成了逐段双语对照，没有中文 PDF。"
         progress(PipelineProgress(stage: "完成", fraction: 1, done: doc.doneCount, total: doc.units.count, failed: outcome.failed))
         return outcome
     }
@@ -150,7 +223,7 @@ public final class TextModePipeline: @unchecked Sendable {
         }
         var cfg = config
         cfg.plainText = true
-        let pipeline = TranslationPipeline(files: files, ctx: ctx, config: cfg, makeTranslator: makeTranslator, progress: progress)
+        let pipeline = TranslationPipeline(files: files, ctx: ctx, config: cfg, makeTranslator: { [makeTranslator] in makeTranslator(.plain, $0) }, progress: progress)
         progress(PipelineProgress(stage: "提取术语表", fraction: 0.04))
         let glossary = await pipeline.loadOrBuildGlossary(doc: doc)
         try Task.checkCancellation()

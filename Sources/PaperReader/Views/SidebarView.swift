@@ -42,13 +42,16 @@ struct SidebarView: View {
                         Button("新建文件夹…") { model.folderDraft = FolderDraft() }
                         Button("自动归类未归类的论文（\(counts.unfiled)）…") { model.organize = OrganizeRequest(paperIds: model.unfiledIds) }
                             .disabled(counts.unfiled == 0)
+                        Button("通看全库，找新领域…") { model.organize = .discover }.disabled(model.papers.count < 6)
+                        Divider()
+                        Button("让 Codex 找论文…") { model.openScout() }
                     } label: {
                         Image(systemName: "plus")
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("新建文件夹、自动归类")
+                    .help("新建文件夹、自动归类、找新领域")
                 }
             }
             Section {
@@ -140,7 +143,7 @@ struct SidebarView: View {
             TopicEditor(topic: t, isNew: model.radar.editingIsNew) { model.radar.save($0) }.environment(model)
         }
         .sheet(item: $editing) { c in
-            CollectionEditor(collection: c) { model.updateCollection($0) }.environment(model)
+            CollectionEditor(collection: c) { c, _ in model.updateCollection(c) }.environment(model)
         }
         .sheet(item: Binding(get: { renamingTag.map { IdentifiedString(value: $0) } }, set: { renamingTag = $0?.value })) { t in
             RenameSheet(title: "重命名标签", initial: t.value) { model.renameTag(t.value, to: $0) }
@@ -171,6 +174,7 @@ struct SidebarView: View {
         return Label {
             HStack(spacing: 4) {
                 Text(c.name).lineLimit(1)
+                if model.filer.gathering.contains(c.id) { ProgressView().controlSize(.mini).help("正在从库里找属于这个领域的论文") }
                 if r.hasChildren {
                     Button {
                         withAnimation(.snappy(duration: 0.2)) {
@@ -192,9 +196,15 @@ struct SidebarView: View {
             Image(systemName: c.icon).foregroundStyle(Color(hex: c.colorHex))
         }
         .padding(.leading, CGFloat(r.depth) * 14)
+        .help(c.about ?? "")
         .badge(count)
         .tag(SidebarItem.collection(c.id))
         .contextMenu {
+            Button("和这些论文对话") { model.chatWithFolder(c.id) }.disabled(count == 0)
+            Button("让 Codex 找这个领域的论文…") { model.openScout(folder: c.id) }
+            Button("从库里收入相关的论文") { model.filer.gather(c.id) }.disabled(model.filer.gathering.contains(c.id))
+            Button(model.radar.topics.contains { $0.folderId == c.id } ? "打开这个领域的追踪" : "追踪这个领域…") { model.trackFolder(c.id) }
+            Divider()
             Button("新建子文件夹…") { model.folderDraft = FolderDraft(parentId: c.id) }
             Button("编辑…") { editing = c }
             Divider()
@@ -240,6 +250,13 @@ struct SidebarFooter: View {
                 .buttonStyle(.plain)
                 .help("任务中心")
                 .popover(isPresented: $showJobs, arrowEdge: .trailing) { JobsPopover().environment(model) }
+            }
+            if model.filer.working > 0 {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在归类 \(model.filer.working) 篇新论文").font(.system(size: 11.5)).lineLimit(1)
+                    Spacer()
+                }
             }
             UpdateFooterRow()
             HStack(spacing: 6) {
@@ -401,13 +418,20 @@ struct CollectionEditor: View {
     @Environment(AppModel.self) private var model
     @State var collection: PaperCollection
     var isNew = false
-    var onSave: (PaperCollection) -> Void
+    /// 第二个参数：保存后让 Codex 从库里收集属于它的论文
+    var onSave: (PaperCollection, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var gather = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(isNew ? "新建文件夹" : "编辑文件夹").font(.headline)
             TextField("名称", text: $collection.name).textFieldStyle(.roundedBorder)
+            TextField("收什么、不收什么（可以不填，自动归类时按它判断）", text: Binding(get: { collection.about ?? "" }, set: { collection.about = $0.isEmpty ? nil : $0 }), axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(2...5)
+            if isNew, model.codexState.isReady, !FilingRules.isStatusFolder(collection.name) {
+                Toggle("让 Codex 从库里收入属于它的论文", isOn: $gather)
+            }
             Picker("位置", selection: $collection.parentId) {
                 Text("顶层").tag(String?.none)
                 ForEach(model.index.folderTree().filter { isNew || model.index.canMoveFolder(collection.id, into: $0.id) }) { r in
@@ -435,13 +459,16 @@ struct CollectionEditor: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") { onSave(collection); dismiss() }
+                Button("保存") {
+                    onSave(collection, isNew && gather && model.codexState.isReady && !FilingRules.isStatusFolder(collection.name))
+                    dismiss()
+                }
                     .keyboardShortcut(.defaultAction)
                     .disabled(collection.name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 340)
+        .frame(width: 360)
     }
 }
 

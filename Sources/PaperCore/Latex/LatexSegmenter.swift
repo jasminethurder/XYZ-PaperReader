@@ -22,6 +22,9 @@ public struct TransUnit: Codable, Identifiable, Hashable, Sendable {
     public var state: UnitState
     public var hash: String
     public var error: String?
+    /// 按版面翻译的 PDF 里，这一段是小节标题
+    public var role: String?
+    public static let heading = "heading"
 
     public var isTranslated: Bool { state == .done && translation != nil }
 }
@@ -36,6 +39,10 @@ public struct SegmentedDocument: Codable, Sendable {
 
     public var translatableCount: Int { units.count }
     public var doneCount: Int { units.filter { $0.state == .done }.count }
+
+    public static func load(_ url: URL) -> SegmentedDocument? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SegmentedDocument.self, from: $0) }
+    }
 }
 
 /// 单元标记（私有区字符，不会出现在正常 LaTeX 中）

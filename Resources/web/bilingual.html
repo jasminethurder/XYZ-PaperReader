@@ -101,6 +101,7 @@
   .plain .zh, .plain .en { white-space: pre-wrap; }
   .plain h2, .plain h3, .plain h4 { white-space: normal; }
   .plain ul.pli { margin: 0.2em 0; padding-left: 1.3em; }
+  .divider { margin: 2.4em 0 1em; padding-top: 1em; border-top: 1px solid var(--line, rgba(128,128,128,.35)); font-weight: 600; font-size: 1.15em; }
   .plain .subtitle { color: var(--fg-soft); font-size: 1.05em; }
   .media { color: var(--fg-soft); font-size: 0.9em; text-align: center; margin: 6px 0; }
   .refline { color: var(--fg-soft); font-size: 0.85em; margin: 2px 0; }
@@ -175,8 +176,18 @@
 
   // ---------- 渲染 ----------
   // 纯文本（无 LaTeX）模式下按块类型排版：网页报告的标题、列表、引用、图注
-  function P(src, kind) {
-    const s = escapeHtml(src || "");
+  // PDF 翻译的译文里，行内公式写成 $…$
+  function inline(src, math) {
+    if (!payload.math && !math) return escapeHtml(src || "");
+    return (src || "").split(/(\$[^$\n]{1,240}\$)/).map((t) => {
+      if (t.length > 2 && t[0] === "$" && t[t.length - 1] === "$") {
+        try { return katex.renderToString(t.slice(1, -1), { throwOnError: false, strict: "ignore", trust: false }); } catch (e) {}
+      }
+      return escapeHtml(t);
+    }).join("");
+  }
+  function P(src, kind, math) {
+    const s = inline(src, math);
     switch (kind) {
       case "h2": return "<h2>" + s + "</h2>";
       case "h3": return "<h3>" + s + "</h3>";
@@ -205,8 +216,13 @@
     const key = blockKey(b, i);
     div.dataset.idx = i;
     div.dataset.key = key;
-    const plain = payload.plain;
-    const R = (src, lang) => plain ? P(src, b.kind) : LatexHTML.render(src || "", Object.assign({}, opts, { lang, headNums: b.headNums || [] }));
+    if (b.kind === "divider") {
+      div.className = "blk raw";
+      div.innerHTML = '<div class="rawc v-zh v-en-too divider">' + escapeHtml(b.en) + "</div>";
+      return div;
+    }
+    const plain = payload.plain || b.plain;
+    const R = (src, lang) => plain ? P(src, b.kind, b.plain) : LatexHTML.render(src || "", Object.assign({}, opts, { lang, headNums: b.headNums || [] }));
     // 网页导入的文章：图片、视频、交互图表、代码等不翻译的块
     if (plain && b.t === "raw") {
       div.className = "blk raw";

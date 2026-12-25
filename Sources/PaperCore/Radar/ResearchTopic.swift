@@ -28,11 +28,16 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
     public var picks: Int
     /// AI 精选时联网搜索补充（例如没有 RSS 的新模型发布）
     public var webSearch: Bool
+    /// 除了按关键词找，再让 Codex 自己联网搜一遍论文：能找到用词不同、但意思对得上的
+    public var codexSearch: Bool
+    /// 对应的文献库文件夹：从这个方向加入的论文直接放进去，文件夹里的论文都算这个方向的
+    public var folderId: String?
 
     public init(id: String = "topic-" + UUID().uuidString.prefix(8).lowercased(), name: String, icon: String = "scope",
                 focus: String = "", keywords: [String] = [], excludes: [String] = [], useArxiv: Bool = true,
                 arxivCategories: [String] = [], arxivQuery: String = "", useHFDaily: Bool = true,
-                sources: [TopicSource] = [], days: Int = 14, picks: Int = 12, webSearch: Bool = false) {
+                sources: [TopicSource] = [], days: Int = 14, picks: Int = 12, webSearch: Bool = false,
+                codexSearch: Bool = true, folderId: String? = nil) {
         self.id = id
         self.name = name
         self.icon = icon
@@ -47,10 +52,12 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
         self.days = days
         self.picks = picks
         self.webSearch = webSearch
+        self.codexSearch = codexSearch
+        self.folderId = folderId
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, icon, focus, keywords, excludes, useArxiv, arxivCategories, arxivQuery, useHFDaily, sources, days, picks, webSearch
+        case id, name, icon, focus, keywords, excludes, useArxiv, arxivCategories, arxivQuery, useHFDaily, sources, days, picks, webSearch, codexSearch, folderId
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,6 +76,8 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
         days = max(1, min(90, (try? c.decode(Int.self, forKey: .days)) ?? 14))
         picks = max(3, min(40, (try? c.decode(Int.self, forKey: .picks)) ?? 12))
         webSearch = (try? c.decode(Bool.self, forKey: .webSearch)) ?? false
+        codexSearch = (try? c.decode(Bool.self, forKey: .codexSearch)) ?? true
+        folderId = try? c.decode(String.self, forKey: .folderId)
     }
 
     /// arXiv 查询语句：自定义查询优先，否则 (关键词 OR …) AND (分类 OR …)

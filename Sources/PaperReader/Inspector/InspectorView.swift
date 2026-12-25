@@ -337,7 +337,7 @@ struct AnnotationsView: View {
         guard panel.runModal() == .OK, let u = panel.url else { return }
         let files = model.files(paperId)
         let source = doc == "translated" ? files.translatedPDF : files.originalPDF
-        let supplements = files.supplementaryPDFs
+        let supplements = files.supplementPDFs(translated: doc == "translated")
         Task {
             do {
                 let n = try await Task.detached { try AnnotatedPDF.export(source, appending: supplements, items: list, to: u) }.value

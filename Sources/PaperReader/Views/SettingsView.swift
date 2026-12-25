@@ -61,6 +61,18 @@ struct GeneralSettings: View {
                 }
                 Toggle("检测剪贴板中的 arXiv 链接", isOn: $model.settings.watchClipboard)
             }
+            Section("自动归类") {
+                Toggle("把新论文放进合适的文件夹", isOn: $model.settings.autoFile)
+                Toggle("几篇论文自成一派时，新建一个领域", isOn: $model.settings.autoDomains).disabled(!model.settings.autoFile)
+                Text("Codex 按标题、摘要和各个文件夹里已有的论文来判断，每次都可以撤销。你自己放好的论文不会动；新领域建在原来的文件夹下面，只会把直接放在那个文件夹里的论文移进去。没有连接 Codex 时按用词相近来归类，拿不准的留在「未归类」。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                LabeledContent("现有的论文") {
+                    HStack(spacing: 8) {
+                        Button("归类未归类的（\(model.unfiledIds.count) 篇）…") { model.organize = OrganizeRequest(paperIds: model.unfiledIds) }.disabled(model.unfiledIds.isEmpty)
+                        Button("通看全库，找新领域…") { model.organize = .discover }.disabled(model.papers.count < 6)
+                    }
+                }
+            }
             Section("会议与期刊") {
                 Toggle("自动查询 arXiv 论文的发表信息和被引次数", isOn: $model.settings.lookupVenues)
                 Text("先在本机从 arXiv 备注和论文首页识别。新加的 arXiv 论文会把所有来源查一遍：arXiv 编号发给 OpenAlex，没有结果时把标题和第一作者发给 Crossref 和 OpenReview；之后定期只问 OpenAlex，更新被引次数。没有 arXiv 编号或 DOI 的本地论文不会自动查询。CCF 等级按第七版目录（2026）标注，正会长文以外的 Findings、Workshop、短文不标。")

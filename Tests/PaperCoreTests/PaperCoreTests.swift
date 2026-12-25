@@ -412,7 +412,7 @@ struct WebImportTests {
         var cfg = PipelineConfig(typeset: TypesetOptions(fonts: CJKFontSet.detectDefault()))
         cfg.useGlossary = false
         let pipeline = TextModePipeline(files: files, ctx: PaperContext(title: d.title, authors: d.authors, abstract: "", categories: []),
-                                        config: cfg, makeTranslator: { _ in FakeUnitTranslator() }, progress: { _ in })
+                                        config: cfg, makeTranslator: { _, _ in FakeUnitTranslator() }, progress: { _ in })
         let outcome = try await pipeline.run()
         #expect(outcome.total == 9 && outcome.failed == 0)
         #expect(outcome.pdf != nil)
@@ -793,21 +793,6 @@ struct FolderTests {
         #expect(c.map(\.title) == ["cs.RO", "cs.CV", "其他（网页、本地文件）"])
     }
 
-    @Test("自动归类：校验 Codex 返回的方案，漏掉的和无效的保持原样")
-    func organizeParse() {
-        let ps = ["a", "b", "c", "d"].map { paper($0, []) }
-        let text = """
-        ```json
-        {"assignments":[{"index":0,"folder":[" 具身智能 ","VLA","太细"],"reason":"VLA 模型"},{"index":0,"folder":["重复"],"reason":""},
-        {"index":9,"folder":["越界"],"reason":""},{"index":1,"folder":["",""],"reason":"拿不准"},{"index":3,"folder":["大模型"],"reason":"x"}]}
-        ```
-        """
-        let r = Prompts.parseOrganize(text, papers: ps)
-        #expect(r?.map(\.paperId) == ["a", "b", "c", "d"])
-        #expect(r?.map(\.path) == [["具身智能", "VLA"], [], [], ["大模型"]])
-        #expect(Prompts.parseOrganize("抱歉，我做不到", papers: ps) == nil)
-    }
-
     @Test("自动归类：沿用已有文件夹（不分大小写），只新建缺的，子文件夹沿用上级颜色")
     func ensureFolder() {
         var ix = sample()
@@ -822,16 +807,6 @@ struct FolderTests {
         // 名称里带斜杠也能正确区分层级
         let d = ix.ensureFolder(["VLA / 世界动作模型"])
         #expect(ix.folderParent(d.id!) == nil && ix.folderNames(d.id!) == ["VLA / 世界动作模型"])
-    }
-
-    @Test("归类提示词：带上已有文件夹、要求和论文；只用标题和摘要，不带笔记")
-    func organizePrompt() {
-        var p = paper("a", [], category: "cs.CV")
-        p.abstract = "We study HOI."
-        p.note = "我的私人备注"
-        let s = Prompts.organizeRequest(papers: [p], existing: [["机器人", "VLA / 世界动作模型"]], interests: ["HOI"], hint: " 按方法分 ")
-        #expect(s.contains(#"["机器人","VLA / 世界动作模型"]"#) && s.contains("优先满足：按方法分") && s.contains("[0] a（cs.CV）") && s.contains("We study HOI."))
-        #expect(!s.contains("我的私人备注"))
     }
 }
 

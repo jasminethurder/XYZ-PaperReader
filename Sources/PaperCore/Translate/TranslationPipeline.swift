@@ -116,6 +116,8 @@ public struct PipelineOutcome: Sendable {
     public var titleTex: String?
     public var abstractZh: String?
     public var message: String?
+    /// Codex 这次修了哪些地方
+    public var fix: CompileFix?
 }
 
 public enum PipelineError: LocalizedError {
@@ -146,6 +148,9 @@ public final class TranslationPipeline: @unchecked Sendable {
     private var cjkProblems: [String] = []
     /// 原文编译不过时，第一个引擎报的第一处错误（给用户看的，一行）
     private var baselineFailure: String?
+    private let missedBox = LockedBox(0)
+    /// 上次让 Codex 修好的地方，每次编译都照着再改一遍
+    private var fix: CompileFix?
 
     public init(files: PaperFiles, ctx: PaperContext, config: PipelineConfig, store: LibraryStore? = nil,
                 makeTranslator: @escaping @Sendable ([GlossaryEntry]) -> UnitTranslator,
@@ -157,6 +162,7 @@ public final class TranslationPipeline: @unchecked Sendable {
         self.makeTranslator = makeTranslator
         self.progress = progress
         self.typeset = config.typeset
+        self.fix = CompileFix.load(files.compileFix)
     }
 
     /// 追加一行日志（每次运行的第一行会清空旧日志）
@@ -568,13 +574,28 @@ public final class TranslationPipeline: @unchecked Sendable {
         let fm = FileManager.default
         if fm.fileExists(atPath: files.buildDir.path) { try fm.removeItem(at: files.buildDir) }
         try fm.copyItem(at: files.sourceDir, to: files.buildDir)
+        if let fix, let main = try? LatexProject.detect(root: files.sourceDir).mainFile.relativePath(from: files.sourceDir) {
+            let missed = fix.applyFiles(in: files.buildDir, except: main)
+            if missed > 0 { log("上次的编译修复有 \(missed) 处对不上现在的源码，已跳过") }
+        }
     }
 
-    func writeMain(_ text: String, project: LatexProject, engine: TeXEngine) throws -> Int {
+    /// 写入主文件，返回“写入后的行号 → 译文里的行号”
+    @discardableResult
+    func writeMain(_ text: String, project: LatexProject, engine: TeXEngine) throws -> @Sendable (Int) -> Int {
         let injected = LatexInjector.inject(text, engine: engine, options: typeset)
         let rel = project.mainFile.relativePath(from: files.sourceDir)
-        try TextFile.write(injected, to: files.buildDir.appendingPathComponent(rel))
-        return injected.components(separatedBy: "\n").count - text.components(separatedBy: "\n").count
+        let fixed = fix?.apply(to: injected, file: rel) ?? .init(text: injected)
+        if fixed.missed > 0, fixed.missed != lastMissed { log("上次的编译修复有 \(fixed.missed) 处对不上现在的译文，已跳过") }
+        lastMissed = fixed.missed
+        try TextFile.write(fixed.text, to: files.buildDir.appendingPathComponent(rel))
+        let offset = injected.components(separatedBy: "\n").count - text.components(separatedBy: "\n").count
+        let original = fixed.originalLine
+        return { original($0) - offset }
+    }
+    private var lastMissed: Int {
+        get { missedBox.with { $0 } }
+        set { missedBox.with { $0 = newValue } }
     }
 
     var buildMainDir: (LatexProject) -> URL {
@@ -597,6 +618,7 @@ public final class TranslationPipeline: @unchecked Sendable {
         encoder.outputFormatting = [.sortedKeys]
         let typesetJSON = (try? encoder.encode(config.typeset)).map { String(decoding: $0, as: UTF8.self) } ?? ""
         let parts = [original, config.preferredEngine?.rawValue ?? "", typesetJSON, tc.xelatex ?? "", tc.pdflatex ?? "", tc.tectonic ?? "", "inject-\(LatexInjector.version)"]
+            + (fix.map { ["fix-\($0.date.timeIntervalSince1970)"] } ?? [])
         return StableHash.hex(parts.joined(separator: "\u{1}"), bytes: 16)
     }
 
@@ -615,6 +637,13 @@ public final class TranslationPipeline: @unchecked Sendable {
             return (cache.engine, Set(cache.errors))
         }
         try prepareBuildDir()
+        // Codex 修过这篇：修好的正是原文也编译不过的地方，不用再检查原文，直接用当时的引擎
+        if let fix, tc.available.contains(fix.engine), fix.preferred == config.preferredEngine,
+           let fonts = await CJKDoctor.resolveFonts(preferred: config.typeset.fonts, engine: fix.engine, toolchain: tc).0 {
+            typeset.fonts = fonts
+            log("沿用 Codex 的编译修复（\(fix.count) 处，\(fix.engine.rawValue)）")
+            return (fix.engine, Set(fix.errors))
+        }
         for engine in engineOrder(tc) {
             try Task.checkCancellation()
             // 先用中文样张确认这个引擎能正常显示中文（避免生成满是方块的 PDF）
@@ -689,7 +718,7 @@ public final class TranslationPipeline: @unchecked Sendable {
             let frac = fractionRange.lowerBound + (fractionRange.upperBound - fractionRange.lowerBound) * Double(round) / Double(config.maxRepairRounds)
             progress(PipelineProgress(stage: round == 0 ? "编译中文 PDF" : "修复编译错误（第 \(round) 轮）", fraction: frac))
             let rendered = doc.render(translated: true)
-            let offset = try writeMain(rendered.text, project: project, engine: engine)
+            let sourceLine = try writeMain(rendered.text, project: project, engine: engine)
             // 第一次完整编译（多遍 + 参考文献）；之后的修复轮次只编译一遍来定位错误，修好后再完整编译一次
             let full = round == 0
             let r = full ? await fullCompile(frac)
@@ -720,7 +749,7 @@ public final class TranslationPipeline: @unchecked Sendable {
             var culprits = Set<Int>()
             for e in newErrors {
                 guard let line = e.line else { continue }
-                if let u = rendered.unit(atLine: line - offset), let k = index[u], doc.units[k].state == .done {
+                if let u = rendered.unit(atLine: sourceLine(line)), let k = index[u], doc.units[k].state == .done {
                     culprits.insert(u)
                     log("  第 \(line) 行错误归因于单元 #\(u)：\(e.message.prefix(160))")
                 }
@@ -867,6 +896,143 @@ public final class TranslationPipeline: @unchecked Sendable {
         outcome.reverted = doc.units.filter { $0.state == .reverted }.count
         return outcome
     }
+
+    // MARK: 让 Codex 修复编译
+
+    /// 请 Codex 在工程目录里修复，返回它的说明
+    public typealias CompileRepairer = @Sendable (_ dir: URL, _ mainPath: String, _ engine: TeXEngine, _ errors: String) async throws -> String
+
+    /// 让 Codex 修复编译问题。它改完以后，由应用在全新的工程目录里套用同样的改动、自己编译一遍并检查 PDF 是否完整，
+    /// 都通过才换掉中文 PDF，并把改动存下来供以后重新编译时使用
+    public func repairCompile(ask: CompileRepairer) async throws -> PipelineOutcome {
+        let fm = FileManager.default
+        let project = try LatexProject.detect(root: files.sourceDir)
+        guard var doc = try? JSONDecoder().decode(SegmentedDocument.self, from: Data(contentsOf: files.segments)) else { throw PipelineError.aborted("还没有翻译结果") }
+        // 因为编译错误退回英文的段落也放回去，让 Codex 一起修
+        for k in doc.units.indices where doc.units[k].state == .reverted && doc.units[k].translation != nil { doc.units[k].state = .done }
+        let tc = TeXToolchain.detect()
+        guard tc.hasAny else { throw PipelineError.aborted("未检测到 TeX 环境，请先在设置中安装") }
+        progress(PipelineProgress(stage: "检查中文排版环境", fraction: 0.05))
+        var known = Set<String>(), order = engineOrder(tc)
+        if let d = try? Data(contentsOf: baselineCacheURL), let c = try? JSONDecoder().decode(BaselineCache.self, from: d) {
+            known = Set(c.errors)
+            if config.preferredEngine == nil || config.preferredEngine == c.engine { order = [c.engine] + order.filter { $0 != c.engine } }
+        }
+        var picked: TeXEngine?
+        for e in order where tc.available.contains(e) {
+            if let f = await CJKDoctor.resolveFonts(preferred: config.typeset.fonts, engine: e, toolchain: tc).0 { typeset.fonts = f; picked = e; break }
+        }
+        guard let engine = picked else { throw PipelineError.aborted("中文排版环境有问题，请在 设置 → 排版 中运行“中文排版检查”") }
+
+        let rel = project.mainFile.relativePath(from: files.sourceDir), mainDir = buildMainDir(project)
+        let text = doc.render(translated: true).text
+        // 没修过的样子：之后和修好的比较，才知道一共改了哪些
+        let previous = fix
+        fix = nil
+        try prepareBuildDir()
+        try writeMain(text, project: project, engine: engine)
+        let before = CompileFix.snapshot(files.buildDir, mainName: project.mainName)
+        fix = previous
+        if previous != nil {
+            try prepareBuildDir()
+            try writeMain(text, project: project, engine: engine)
+        }
+        func compile(_ stage: String, _ fraction: Double, in dir: URL? = nil) async -> CompileResult {
+            await LatexCompiler.compile(dir: dir ?? mainDir, mainName: project.mainName, engine: engine, toolchain: tc, hadBbl: project.hasBbl) { s in
+                self.progress(PipelineProgress(stage: "\(stage)：\(s)", fraction: fraction))
+            }
+        }
+        var outcome = PipelineOutcome()
+        outcome.engine = engine
+        func finish(_ pdf: URL) throws {
+            try fm.copyReplacing(pdf, to: files.translatedPDF)
+            outcome.pdf = files.translatedPDF
+            try save(doc)
+            BilingualExporter.export(doc, to: files.bilingual, sourceDir: files.sourceDir, buildDir: mainDir)
+            outcome.total = doc.units.count
+            outcome.failed = doc.units.filter { $0.state == .failed }.count
+        }
+
+        let first = await compile("找出编译问题", 0.1)
+        try Task.checkCancellation()
+        try? fm.ensureDirectory(files.logsDir)
+        try? first.log.write(to: files.compileLog, atomically: true, encoding: .utf8)
+        let problems = first.errors.filter { !known.contains(Self.normalizeError($0)) }
+        if first.succeeded, truncation(first) == nil, problems.isEmpty, let pdf = first.pdf {
+            log("让 Codex 修复编译：现在已经能正常编译，不需要修复")
+            try finish(pdf)
+            outcome.message = "现在已经能正常编译，不需要修复"
+            return outcome
+        }
+        var summary = (problems.isEmpty ? first.errors : problems).prefix(12).map(\.message).joined(separator: "\n")
+        if summary.isEmpty { summary = String(first.log.suffix(3000)) }
+        if let t = truncation(first) { summary = t + "\n" + summary }
+        progress(PipelineProgress(stage: "Codex 正在修复编译错误…", fraction: -1))
+        let note = try await ask(files.buildDir, rel, engine, summary).trimmingCharacters(in: .whitespacesAndNewlines)
+        try Task.checkCancellation()
+
+        let after = CompileFix.snapshot(files.buildDir, mainName: project.mainName)
+        var (candidate, over) = CompileFix.record(from: before, to: after, dir: files.buildDir, engine: engine, preferred: config.preferredEngine, note: String(note.prefix(1500)))
+        guard !candidate.isEmpty, candidate.hunks != previous?.hunks || candidate.files != previous?.files else {
+            throw PipelineError.aborted("Codex 没有改动任何内容。\(note.prefix(200))")
+        }
+        // 编译能过，但译文被删掉一大块，不算修好
+        let han = Self.hanCount(before.text[rel] ?? ""), left = Self.hanCount(after.text[rel] ?? "")
+        guard left * 100 >= han * 92 else {
+            throw PipelineError.aborted("Codex 的改法删掉了约 \((han - left) * 100 / max(1, han))% 的译文，没有采用")
+        }
+
+        // 在全新的目录里只靠记下的改动再编译一遍：以后重新编译走的是同样的步骤
+        let kept = files.dir.appendingPathComponent("build_fix", isDirectory: true)
+        try? fm.removeItem(at: kept)
+        try fm.moveItem(at: files.buildDir, to: kept)
+        defer { try? fm.removeItem(at: kept) }
+        func replay(_ f: CompileFix) async throws -> CompileResult {
+            fix = f
+            try prepareBuildDir()
+            try writeMain(text, project: project, engine: engine)
+            let r = await compile("检查修好的结果", 0.8)
+            try Task.checkCancellation()
+            return r
+        }
+        let light = candidate.keepingFonts
+        var r = try await replay(light.isEmpty ? candidate : light)
+        if light != candidate, !light.isEmpty {
+            if r.succeeded, truncation(r) == nil, CJKDoctor.failedCJKFonts(in: r.log, fonts: typeset.fonts).isEmpty {
+                candidate = light
+            } else {
+                r = try await replay(candidate)
+            }
+        }
+        var durable = !over
+        if !r.succeeded || truncation(r) != nil {
+            // 记下的改动还不够（例如改动了特别大的图片）：直接用 Codex 改好的目录
+            durable = false
+            r = await compile("检查修好的结果", 0.9, in: kept.appendingPathComponent(rel).deletingLastPathComponent())
+            try Task.checkCancellation()
+        }
+        try? r.log.write(to: files.compileLog, atomically: true, encoding: .utf8)
+        guard let pdf = r.pdf, truncation(r) == nil else {
+            fix = previous
+            log("Codex 修改后仍然编译不出完整的 PDF：\(truncation(r) ?? "没有生成 PDF")")
+            throw PipelineError.aborted("Codex 修改后仍然编译不出完整的 PDF（\(truncation(r) ?? "没有生成 PDF")），中文 PDF 保持原样。\(note.prefix(160))")
+        }
+        if durable {
+            candidate.errors = r.errors.map(Self.normalizeError)
+            try candidate.save(to: files.compileFix)
+            fix = candidate
+            log("Codex 修复了编译问题：\(candidate.count) 处改动已保存，共 \(r.pageCount) 页")
+        } else {
+            fix = previous
+            log("Codex 修复了编译问题，但改动没法完整保存，下次重新编译需要再修一次")
+            outcome.message = "这次已经修好，但改动太大、没法完整保存，下次重新编译需要再修一次"
+        }
+        try finish(pdf)
+        outcome.fix = durable ? candidate : nil
+        return outcome
+    }
+
+    static func hanCount(_ s: String) -> Int { s.unicodeScalars.reduce(0) { $0 + ((0x4E00...0x9FFF).contains($1.value) ? 1 : 0) } }
 
     static func extractAbstract(_ tex: String) -> String? {
         guard let a = tex.range(of: "\\begin{abstract}"), let b = tex.range(of: "\\end{abstract}", range: a.upperBound..<tex.endIndex) else { return nil }

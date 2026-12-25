@@ -137,6 +137,8 @@ struct InfoView: View {
                         .controlSize(.small)
                     }
 
+                    SupplementSection(paperId: paperId, translated: p.translation.status == .done)
+
                     // 引用与文件
                     VStack(alignment: .leading, spacing: 8) {
                         SectionHeader(title: "引用与文件")
@@ -197,8 +199,70 @@ struct InfoView: View {
         let name = (p.titleZh ?? p.title).replacingOccurrences(of: "/", with: "-").prefix(80)
         panel.nameFieldStringValue = "\(name)（中文版）.pdf"
         if panel.runModal() == .OK, let u = panel.url {
-            try? FileManager.default.copyReplacing(model.files(paperId).translatedPDF, to: u)
+            let files = model.files(paperId), supplements = files.supplementPDFs(translated: true)
+            guard !supplements.isEmpty else { try? FileManager.default.copyReplacing(files.translatedPDF, to: u); return }
+            Task {
+                let ok = await Task.detached { (try? PaperPDF.document(at: files.translatedPDF, appending: supplements))?.write(to: u) ?? false }.value
+                if !ok { model.toast("导出失败", error: true) }
+            }
         }
+    }
+}
+
+/// 补充材料：附加、翻译、删除
+struct SupplementSection: View {
+    @Environment(AppModel.self) private var model
+    let paperId: String
+    let translated: Bool
+    @State private var list: [PaperFiles.Supplement] = []
+    @State private var pages: [String: Int] = [:]
+
+    var body: some View {
+        let busy = model.isRunning(paperId, .translate)
+        VStack(alignment: .leading, spacing: 6) {
+            SectionHeader(title: "补充材料")
+            if list.isEmpty {
+                Text("附加的 PDF 接在正文后面一起读，会跟着翻译，AI 对话和总结也会读到。").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            ForEach(list) { s in
+                HStack(spacing: 8) {
+                    Image(systemName: "paperclip").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(s.name ?? s.title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                        Text((pages[s.id].map { "\($0) 页 · " } ?? "") + (s.isTranslated ? "已翻译" : busy ? "等待翻译" : "未翻译")).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Menu {
+                        Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([s.url]) }
+                        if s.isTranslated { Button("单独打开中文版") { NSWorkspace.shared.open(s.translated) } }
+                        Divider()
+                        Button("删除", role: .destructive) { model.removeSupplement(s, from: paperId) }.disabled(busy)
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
+                .help(s.name ?? s.title)
+            }
+            HStack {
+                Button { attachSupplementPanel(model, paperId: paperId) } label: { Label("附加 PDF…", systemImage: "plus") }
+                if list.contains(where: { !$0.isTranslated }) {
+                    Button { model.translateSupplements(paperId) } label: { Label("翻译补充材料", systemImage: "character.book.closed.zh") }.disabled(busy)
+                }
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+        }
+        .task(id: paperId) { await reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .paperSupplementsChanged)) { n in if (n.object as? String) == paperId { Task { await reload() } } }
+    }
+
+    func reload() async {
+        let files = model.files(paperId)
+        let r = await Task.detached { () -> ([PaperFiles.Supplement], [String: Int]) in
+            let l = files.supplements
+            return (l, Dictionary(uniqueKeysWithValues: l.map { ($0.id, LatexCompiler.pageCount($0.url)) }))
+        }.value
+        guard !Task.isCancelled else { return }
+        (list, pages) = r
     }
 }
 

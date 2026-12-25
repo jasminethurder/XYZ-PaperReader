@@ -64,9 +64,10 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.venueEditing.flatMap { model.paper($0) } }, set: { if $0 == nil { model.venueEditing = nil } })) { VenueEditor(paper: $0).environment(model) }
         .sheet(isPresented: Binding(get: { model.updater.showSheet && model.updater.release != nil }, set: { model.updater.showSheet = $0 })) { UpdateSheet().environment(model) }
         .sheet(item: $model.organize) { OrganizeView(request: $0).environment(model) }
+        .sheet(item: $model.scout) { ScoutView(request: $0).environment(model) }
         .sheet(item: $model.folderDraft) { d in
             CollectionEditor(collection: PaperCollection(name: "", icon: "folder", colorHex: Palette.collectionColors.randomElement()!, parentId: d.parentId), isNew: true) {
-                model.addFolder($0, papers: d.paperIds)
+                model.addFolder($0, papers: d.paperIds, gather: $1)
             }
             .environment(model)
         }

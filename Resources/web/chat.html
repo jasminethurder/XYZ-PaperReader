@@ -117,8 +117,11 @@
     body.querySelectorAll(".src").forEach((b) => {
       const page = sources[b.quote];
       b.classList.toggle("missing", page === 0);
-      b.textContent = page > 0 ? "第 " + page + " 页" : page === 0 ? "未找到原句" : "原文";
-      b.title = (page === 0 ? "没有在原文 PDF 里找到这句话，可能被改写过，请自行核对：\n" : "点击在 PDF 中查看：\n") + b.quote;
+      // 几篇论文一起问时，标出是哪一篇
+      const n = state.refs && (/^\[(\d+)\]\s*/.exec(b.quote) || [])[1];
+      const name = n && state.refs[n];
+      b.textContent = (name ? "[" + n + "] " : "") + (page > 0 ? "第 " + page + " 页" : page === 0 ? "未找到原句" : "原文");
+      b.title = (name ? name + "\n" : "") + (page === 0 ? "没有在原文 PDF 里找到这句话，可能被改写过，请自行核对：\n" : "点击在 PDF 中查看：\n") + b.quote;
       if (page === 0) missing++;
     });
     const old = body.querySelector(".src-note");
