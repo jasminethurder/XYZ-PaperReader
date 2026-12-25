@@ -20,6 +20,8 @@ extension SyncProbe {
         if has("discover") { await discover() }
         if has("scout") { await scout() }
         if has("editors") { await editors() }
+        if has("track") { await track() }
+        if has("retypeset") { await retypeset(ids) }
         if has("supplement"), let id = environment["PR_PROBE_SUPPLEMENT"] { await supplement(id) }
         if has("chat") { await chat(ids) }
     }
@@ -101,6 +103,97 @@ extension SyncProbe {
             await sleep(1)
             snapshot("scout-added")
         }
+    }
+
+    /// 旧的中文 PDF 全部重排（只排指定的几篇，其余的先标成新的）
+    static func retypeset(_ ids: [String]) async {
+        check("升级后第一次打开会问要不要重排", app.toasts.contains { $0.actionLabel == "全部重排" })
+        for id in app.outdatedPDFs where !ids.contains(id) { app.update(id) { $0.translation.typeset = LatexInjector.version } }
+        check("只剩指定的几篇是旧的", Set(app.outdatedPDFs) == Set(ids), "\(app.outdatedPDFs)")
+        func stamp(_ id: String) -> Date? { (try? FileManager.default.attributesOfItem(atPath: app.files(id).translatedPDF.path))?[.modificationDate] as? Date }
+        let before = ids.map(stamp), missed = ids.map { TranslationPipeline.missedUnits(app.files($0)) }
+        let t0 = Date()
+        app.settingsTab = .typeset
+        openSettings()
+        app.retypesetAll()
+        await sleep(3)
+        check("开始之后显示进度", app.retypesetting?.total == ids.count)
+        snapshot("retypeset-running")
+        snapshot("retypeset-settings", settingsWindow)
+        settingsWindow?.close()
+        await wait("都排完了", timeout: 1200) { app.retypesetting == nil }
+        log(String(format: "INFO 用了 %.0f 秒，漏翻的段落 ", Date().timeIntervalSince(t0)) + "\(missed) → \(ids.map { TranslationPipeline.missedUnits(app.files($0)) })")
+        for (id, b) in zip(ids, before) {
+            let p = app.paper(id)
+            check("\(id) 换成了新的 PDF", stamp(id) != b && p?.translation.status == .done && p?.translation.typeset == LatexInjector.version, "\(p?.translation.error ?? "")")
+        }
+        check("没有旧的了，提示做完", app.outdatedPDFs.isEmpty && app.toasts.contains { $0.message.hasPrefix("重新排版了 \(ids.count) 篇") }, app.toasts.map(\.message).joined(separator: "；"))
+        snapshot("retypeset-done")
+    }
+
+    /// 从文件夹开始追踪：不用填关键词，直接找到新论文；改名两边一起改；加入的论文进文件夹
+    static func track() async {
+        let want = environment["PR_PROBE_FOLDER"]
+        guard let c = app.index.collections.first(where: { $0.name == want }) ?? app.index.collections.first(where: { $0.about != nil }) else { check("有可以追踪的文件夹", false); return }
+        let radar = app.radar, before = radar.topics.count
+        let members = app.papers.filter { !app.index.folderScope(c.id).isDisjoint(with: $0.collections) }
+        log("INFO 追踪「\(c.name)」，里面 \(members.count) 篇：\(c.about ?? "（没有定义）")")
+        let t0 = Date()
+        radar.track(c.id)
+        guard let id = radar.tracking(c.id)?.id else { check("建好了方向", false); return }
+        check("建好并选中，马上开始找", radar.topics.count == before + 1 && app.sidebar == .topic(id) && radar.running[id] != nil)
+        var stages: [String] = []
+        let deadline = Date().addingTimeInterval(1100)
+        while let s = radar.running[id], Date() < deadline {
+            if stages.last != s {
+                stages.append(s)
+                if stages.count == 2 { snapshot("track-running") }
+            }
+            await sleep(0.5)
+        }
+        check("找完了", radar.running[id] == nil)
+        guard let t = radar.topic(id) else { return }
+        let st = radar.state(id)
+        log(String(format: "INFO 用了 %.0f 秒", Date().timeIntervalSince(t0)))
+        log("INFO 经过：\(stages.prefix(14).joined(separator: " → "))")
+        log("INFO 关注点：\(t.focus)")
+        log("INFO 关键词 \(t.keywords.count) 个：\(t.keywords.joined(separator: ", "))｜分类 \(t.arxivCategories.joined(separator: " "))｜联网 \(t.webSearch)｜\(t.days) 天")
+        log("INFO 统计：\(st.stats ?? "")｜提醒：\(st.warnings.joined(separator: "；"))")
+        log("INFO 概览：\(st.overview ?? "")")
+        for it in st.items { log("INFO 　\(it.arxivId ?? it.url) \(it.title)｜\(it.matched.joined(separator: ", "))｜\(it.reason ?? "")") }
+        check("从文件夹里的论文归纳出了关键词", t.keywords.count >= 6, "\(t.keywords.count)")
+        check("找到了新论文，而且都不在库里", !st.items.isEmpty && st.items.allSatisfy { i in !app.papers.contains { $0.arxivId != nil && $0.arxivId == i.arxivId } })
+        check("Codex 搜索和相似论文都用上了", (st.stats ?? "").contains("Codex 搜索") && (st.stats ?? "").contains("相似论文"), st.stats ?? "")
+        radar.selectedItem = st.items.first?.id
+        await sleep(1.5)
+        snapshot("track-done")
+
+        // 改名：两边一起改
+        var renamed = c
+        renamed.name = c.name + "2"
+        app.updateCollection(renamed)
+        check("文件夹改名，方向跟着改", radar.topic(id)?.name == renamed.name)
+        var edited = radar.topic(id)!
+        edited.name = c.name
+        let gone = edited.keywords.removeLast()
+        radar.save(edited)
+        check("方向改名，文件夹跟着改；删掉的关键词记住了", app.index.collections.first { $0.id == c.id }?.name == c.name && radar.topic(id)?.link?.rejected == [gone])
+        let e = host(TopicEditor(topic: radar.topic(id)!, isNew: false) { _ in }.environment(app))
+        await sleep(1.5)
+        snapshot("track-editor", e)
+        e.close()
+
+        // 加入一篇：放进文件夹，不打标签，文献库里多一篇之后不用马上重新归纳
+        guard let it = st.items.first(where: { $0.arxivId != nil }) else { return }
+        let known = Set(app.papers.map(\.id))
+        radar.addToLibrary(it.id, in: id)
+        await wait("加进来了", timeout: 120) { app.papers.contains { !known.contains($0.id) && !$0.title.isEmpty } && app.jobs.isEmpty }
+        let p = app.papers.first { !known.contains($0.id) }
+        check("放进了这个文件夹，没有多打标签", p?.collections == [c.id] && p?.tags.isEmpty == true, "\(p?.collections ?? []) \(p?.tags ?? [])")
+        app.sidebar = .collection(c.id)
+        app.toast("发现新领域「示例」，已归入 4 篇论文", symbol: "sparkles", actionLabel: "撤销", second: ("追踪", {})) {}
+        await sleep(1)
+        snapshot("track-folder")
     }
 
     /// 新建文件夹、编辑方向、设置里的自动归类

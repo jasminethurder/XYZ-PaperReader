@@ -87,6 +87,7 @@ extension AppModel {
         // 4. 文件夹、标签颜色、智能分类
         if let i = r.index {
             index = i
+            radar.syncFolders()
             store.saveIndex(i)
             switch sidebar {
             case .collection(let c) where !i.collections.contains { $0.id == c }: sidebar = .all

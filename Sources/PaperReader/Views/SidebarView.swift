@@ -65,6 +65,12 @@ struct SidebarView: View {
                     Spacer()
                     Menu {
                         Button("新建方向…") { model.radar.newTopic() }
+                        Menu("从文件夹开始追踪") {
+                            ForEach(model.index.folderTree().filter { model.radar.tracking($0.id) == nil }) { r in
+                                Button(model.index.folderPath(r.id)) { model.radar.track(r.id) }
+                            }
+                        }
+                        .disabled(model.index.collections.allSatisfy { model.radar.tracking($0.id) != nil })
                         Button("全部搜索近期精选") { model.radar.refreshAll() }
                             .disabled(model.radar.topics.isEmpty)
                         if model.radar.missingDefaults {
@@ -175,6 +181,14 @@ struct SidebarView: View {
             HStack(spacing: 4) {
                 Text(c.name).lineLimit(1)
                 if model.filer.gathering.contains(c.id) { ProgressView().controlSize(.mini).help("正在从库里找属于这个领域的论文") }
+                if let t = model.radar.tracking(c.id) {
+                    Button { model.sidebar = .topic(t.id) } label: {
+                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 9)).foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("正在追踪这个领域，点击查看新论文")
+                }
                 if r.hasChildren {
                     Button {
                         withAnimation(.snappy(duration: 0.2)) {
@@ -203,7 +217,7 @@ struct SidebarView: View {
             Button("和这些论文对话") { model.chatWithFolder(c.id) }.disabled(count == 0)
             Button("让 Codex 找这个领域的论文…") { model.openScout(folder: c.id) }
             Button("从库里收入相关的论文") { model.filer.gather(c.id) }.disabled(model.filer.gathering.contains(c.id))
-            Button(model.radar.topics.contains { $0.folderId == c.id } ? "打开这个领域的追踪" : "追踪这个领域…") { model.trackFolder(c.id) }
+            Button(model.radar.tracking(c.id) != nil ? "打开这个领域的追踪" : "追踪这个领域的新论文") { model.radar.track(c.id) }
             Divider()
             Button("新建子文件夹…") { model.folderDraft = FolderDraft(parentId: c.id) }
             Button("编辑…") { editing = c }
@@ -250,6 +264,14 @@ struct SidebarFooter: View {
                 .buttonStyle(.plain)
                 .help("任务中心")
                 .popover(isPresented: $showJobs, arrowEdge: .trailing) { JobsPopover().environment(model) }
+            }
+            if let r = model.retypesetting {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在重排中文 PDF \(r.done + 1)/\(r.total)").font(.system(size: 11.5)).lineLimit(1)
+                    Spacer()
+                    Button("停止") { model.stopRetypesetting() }.controlSize(.mini).help("正在排的这篇会做完，后面的不再继续")
+                }
             }
             if model.filer.working > 0 {
                 HStack(spacing: 6) {

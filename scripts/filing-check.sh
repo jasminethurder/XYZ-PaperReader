@@ -7,6 +7,7 @@
 #
 # 第三个参数里的论文会先取消归类，当作刚加进来的，看它们被归到哪里；最后几篇一起问 AI。
 # 步骤默认全做，也可以只做几样：file,discover,scout,editors,supplement,chat。
+# track（从文件夹开始追踪新论文，用 PR_PROBE_FOLDER 指定文件夹的名字）和 retypeset（重排第三个参数里那几篇旧的中文 PDF）要点名才做。
 # 查补充材料要用环境变量 PR_PROBE_SUPPLEMENT 指定一篇有补充材料的论文；PR_PROBE_QUERY 可以换掉找论文用的那句话。
 # 要用真的 Codex，用的是本机已有的登录（不拷贝，只是把 CODEX_HOME 指过去），会用掉一点额度。
 #

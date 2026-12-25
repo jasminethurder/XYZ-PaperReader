@@ -59,6 +59,14 @@ struct TopicFeedView: View {
                 Spacer()
                 Menu {
                     Button("编辑方向…") { radar.edit(topicId) }
+                    if radar.followed(topic) != nil {
+                        Button("不再和文件夹同步") { radar.unfollow(topicId) }
+                    } else {
+                        Menu("和文件夹同步") {
+                            ForEach(model.index.folderTree()) { r in Button(model.index.folderPath(r.id)) { radar.follow(topicId, folder: r.id) } }
+                        }
+                        .disabled(model.index.collections.isEmpty)
+                    }
                     Button("只按规则搜索（不用 AI）") { radar.refresh(topicId, useAI: false) }
                         .disabled(radar.running[topicId] != nil)
                     Divider()
@@ -70,6 +78,14 @@ struct TopicFeedView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("更多操作")
+            }
+            if let c = radar.followed(topic) {
+                Button { model.sidebar = .collection(c.id) } label: {
+                    Label("和文件夹同步 · \(radar.libraryPapers(topic).count) 篇", systemImage: "folder")
+                        .font(.system(size: 11)).foregroundStyle(Palette.accent).lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help("\(model.index.folderPath(c.id))\n按这个文件夹里的论文来找新论文。文件夹里加了新论文，关键词会跟着补充；从这里加入的论文直接放进去。点击打开文件夹")
             }
             if !topic.focus.isEmpty {
                 Text(topic.focus).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
@@ -130,14 +146,15 @@ struct TopicFeedView: View {
     func list(_ topic: ResearchTopic, _ st: TopicState) -> some View {
         @Bindable var radar = model.radar
         let shown = items(st, radar.tab)
+        let first = st.lastRun == nil && radar.running[topic.id] != nil
         if shown.isEmpty {
             Spacer()
             switch radar.tab {
             case .picks:
                 ContentUnavailableView {
-                    Label(st.lastRun == nil ? "还没有搜索过" : "推荐都处理完了", systemImage: "sparkle.magnifyingglass")
+                    Label(first ? "正在找新论文" : st.lastRun == nil ? "还没有搜索过" : "推荐都处理完了", systemImage: "sparkle.magnifyingglass")
                 } description: {
-                    Text(st.lastRun == nil ? "点上面的「搜索近期精选」，找最近 \(topic.days) 天值得读的论文、官方博客和新模型。" : "可以再搜索一次，或者看看「稍后读」。")
+                    Text(first ? "第一次要几分钟，可以先去看别的，找完会提示。" : st.lastRun == nil ? "点上面的「搜索近期精选」，找最近 \(topic.days) 天值得读的论文、官方博客和新模型。" : "可以再搜索一次，或者看看「稍后读」。")
                 }
             case .later:
                 ContentUnavailableView("没有稍后读的内容", systemImage: "clock", description: Text("在推荐上右键或左滑，选「稍后读」。"))
@@ -371,7 +388,7 @@ struct RadarItemDetail: View {
                 }
                 if !item.matched.isEmpty {
                     HStack(spacing: 5) {
-                        Text("命中关键词").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        Text("怎么找到的").font(.system(size: 11)).foregroundStyle(.tertiary)
                         ForEach(item.matched.prefix(8), id: \.self) { Chip(text: $0) }
                     }
                 }
@@ -529,6 +546,8 @@ struct TopicEditor: View {
     @Environment(\.dismiss) private var dismiss
     enum FolderChoice: Hashable { case none, new, existing(String) }
     @State private var folderChoice = FolderChoice.none
+    @State private var follow = false
+    @State private var similar = true
     @State private var keywordsText = ""
     @State private var excludesText = ""
     @State private var categoriesText = ""
@@ -629,6 +648,18 @@ struct TopicEditor: View {
                     }
                     Text("从这个方向加入的论文直接放进这个文件夹，文件夹里的论文也都算这个方向的。新建时会从库里收入相关的论文。").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
+                if folderChoice != .none {
+                    Section("和文件夹同步") {
+                        Toggle("按文件夹里的论文来追踪", isOn: $follow)
+                        Text("方向和文件夹算同一个领域：名称用文件夹的，在哪边改另一边都跟着改；文件夹里的论文变多了，关键词会自动补充（你删掉的不会加回来），挑选时按文件夹的说明判断收不收。")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        if follow {
+                            Toggle("找和文件夹里的论文相似的新论文", isOn: $similar)
+                            Text("不看关键词，按内容和引用关系找。只把公开论文的 arXiv 编号发给 Semantic Scholar，不发标题和内容；本地导入的论文不会用到。")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("关键词") {
                     VStack(alignment: .leading, spacing: 4) {
                         TextEditor(text: $keywordsText)
@@ -707,6 +738,14 @@ struct TopicEditor: View {
                     case .existing(let f): topic.folderId = f
                     case .new: topic.folderId = model.folderForTopic(topic)
                     }
+                    if topic.folderId != nil, follow {
+                        // 新建的方向刚按描述填好，等文件夹里的论文多起来再重新归纳
+                        var link = topic.link ?? (isNew ? FolderLink(about: model.radar.folder(of: topic)?.about ?? "", focus: topic.focus) : FolderLink())
+                        link.similar = similar
+                        topic.link = link
+                    } else {
+                        topic.link = nil
+                    }
                     onSave(topic)
                     dismiss()
                 }
@@ -719,6 +758,8 @@ struct TopicEditor: View {
         .onAppear {
             load(topic)
             if let f = topic.folderId, model.index.collections.contains(where: { $0.id == f }) { folderChoice = .existing(f) } else if isNew { folderChoice = .new }
+            follow = topic.link != nil || isNew
+            similar = topic.link?.similar ?? true
         }
         .onChange(of: model.radar.draftSerial) { _, _ in
             if let t = model.radar.draftResult { load(t) }
@@ -733,10 +774,11 @@ struct TopicEditor: View {
     }
 
     func load(_ t: ResearchTopic) {
-        let id = topic.id, folder = topic.folderId
+        let id = topic.id, folder = topic.folderId, link = topic.link
         topic = t
         topic.id = id
         topic.folderId = folder
+        topic.link = link
         keywordsText = t.keywords.joined(separator: ", ")
         excludesText = t.excludes.joined(separator: ", ")
         categoriesText = t.arxivCategories.joined(separator: ", ")

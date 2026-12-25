@@ -69,10 +69,10 @@ public extension Prompts {
         return f.string(from: d)
     }
 
-    static func radarCuration(topic: ResearchTopic, candidates: [RadarItem], library: [RadarLibraryPaper], now: Date = Date()) -> String {
+    static func radarCuration(topic: ResearchTopic, candidates: [RadarItem], library: [RadarLibraryPaper], scope: String = "", now: Date = Date()) -> String {
         var s = """
         【方向】\(topic.name)
-        【用户的关注点】\(topic.focus.isEmpty ? "（未填写）" : topic.focus)
+        【用户的关注点】\(topic.focus.isEmpty ? "（未填写）" : topic.focus)\(scope.isEmpty ? "" : "\n【这个领域收什么、不收什么】\(scope)\n候选里有些是按相似程度找来的，不一定属于这个领域：不符合上面这条定义的一律不要选，即使它很热门。")
         【关键词】\(topic.keywords.joined(separator: "、"))
         【今天】\(dateText(now))，只看最近 \(topic.days) 天。
 

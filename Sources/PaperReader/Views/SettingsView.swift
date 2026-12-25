@@ -468,6 +468,7 @@ struct TypesetSettings: View {
                 Text("推荐安装 MacTeX（brew install --cask mactex-no-gui）。没有 TeX 时可一键安装 Tectonic（约 30MB，首次编译会自动下载所需宏包）。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
+            RetypesetSection()
             CJKCheckSection()
             Section("中文字体") {
                 fontPicker("正文（宋体）", selection: $model.settings.fontMain, auto: CJKFontSet.detectDefault().main)
@@ -544,6 +545,29 @@ struct NetworkSettings: View {
     }
 }
 
+
+/// 旧版本排的中文 PDF，一次全部重排
+struct RetypesetSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Section("已有的中文 PDF") {
+            HStack {
+                let n = model.outdatedPDFs.count
+                if let r = model.retypesetting {
+                    ProgressView().controlSize(.small)
+                    Text("正在重排 \(r.done + 1)/\(r.total)").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("停止") { model.stopRetypesetting() }
+                } else {
+                    Text(n > 0 ? "有 \(n) 篇是旧版本排的，译文不变，只重新编译" : "都是用现在的规则排的").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("全部重新排版") { model.retypesetAll() }.disabled(n == 0)
+                }
+            }
+        }
+    }
+}
 
 /// 中文排版检查：宏包、字体、样张预览
 struct CJKCheckSection: View {

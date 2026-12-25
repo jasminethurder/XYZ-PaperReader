@@ -36,7 +36,7 @@ Written in SwiftUI and PDFKit. Translation, close reading and chat call models t
 - **Close reading and chat**: one page on the problem, method and limitations; key facts in chat answers carry their source, and a click jumps to it. Add other papers or a whole folder to ask about them together.
 - **Automatic filing**: new papers go into the folder that fits; once enough papers share a direction, they get a new folder of their own. Every step can be undone.
 - **Find papers online**: describe what you want in one sentence; Codex searches the web, each result is checked against arXiv, and you pick what to add.
-- **Research radar** (领域追踪): describe a research direction in one sentence, and recent work worth reading is picked from arXiv, Hugging Face and official blogs.
+- **Research radar** (领域追踪): right-click a folder to follow that field and get new papers like the ones in it, or describe a direction in one sentence. Sources are arXiv, Hugging Face and official blogs.
 - **Library**: folders, tags and ⌘K search over everything; venue, CCF rank and citation counts; citations in GB/T 7714, APA and BibTeX.
 - **Sync between Macs**: entries, notes, annotations, chats and translation text through iCloud Drive. Off by default.
 
@@ -54,7 +54,7 @@ When a new version is out, 更新 (Update) appears at the bottom of the sidebar;
 1. Click + at the top right and paste an arXiv link. The PDF and source are downloaded, then translated and summarized by default.
 2. Open the paper and switch between original, Chinese, side by side and bilingual with ⌘1 – ⌘4.
 3. Select text for a toolbar that highlights, translates, explains or asks.
-4. Click + next to 领域追踪 (Research radar) in the sidebar to add a direction, then 搜索近期精选 (Find recent picks).
+4. Right-click a folder and choose 追踪这个领域的新论文 (Follow this field) to start looking right away. Or click + next to 领域追踪 (Research radar) in the sidebar to add a direction, then 搜索近期精选 (Find recent picks).
 5. To fill out a field, press ⌥⌘N to have Codex find papers, or right-click a folder to search for more papers like the ones in it.
 6. If automatic filing gets something wrong, right-click the folder, choose 编辑 (Edit) and say what belongs in it and what does not; later papers follow that. You can also drag a paper to another folder.
 
@@ -74,6 +74,7 @@ When a new version is out, 更新 (Update) appears at the bottom of the sidebar;
 - The library lives in `~/PaperReader Library` by default; you can change it in Settings. Sync is not a backup, so back up a library that matters, and do not place the whole library in a cloud folder.
 - For translation, close reading and chat, the paper's content is sent to the model through Codex. Automatic filing sends titles, abstracts and folder names; you can turn it off in Settings → 通用 (General).
 - When Codex searches for papers online, it is given your sentence, the folder's name and description, and the titles of the public papers in it. Titles of locally imported papers, which may be unpublished, are left out. The results are then matched against your existing folders; that step does not search the web and sends the same data as automatic filing.
+- When you follow a folder, the titles and abstracts of the public papers in it are sent to the model through Codex, and their arXiv numbers are sent to [Semantic Scholar](https://www.semanticscholar.org) to find similar papers. The numbers of papers you marked as not interesting are sent too, as counterexamples. Locally imported papers are not used when looking for new ones. You can turn off the similar-paper search when editing the direction.
 - To look up publication details, the arXiv number is sent to [OpenAlex](https://openalex.org); without a result, the title and first author are sent to [Crossref](https://www.crossref.org) and [OpenReview](https://openreview.net). No account or email is sent, and it can be turned off in Settings → 通用 (General). Local papers without an arXiv number or DOI are only looked up one by one, after you confirm. Results can be wrong; check the official site before relying on them.
 
 ## Demo
@@ -165,6 +166,10 @@ The shelf and the list can be grouped by folder, venue, year and more, and each 
 ### Research radar
 
 For each research topic you follow, it finds recent papers, official blog posts and new models, and Codex picks the ones worth reading, with a Chinese title, a one-line summary and why it is recommended.
+
+Following a folder needs no keywords from you. It searches in three ways at once: Codex reads the papers in the folder and works out keywords to match; Codex searches the web by meaning; and similar papers are found by content and citations. The picks are then judged by what the folder says it does and does not collect.
+
+The direction and the folder stay in sync. As the folder grows, keywords are added; renaming either one renames the other; papers you add from the radar go straight into the folder.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/en/radar.webp">

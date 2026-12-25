@@ -10,6 +10,8 @@ import PDFKit
 //   prtool align <论文目录>                    （对照模式的段落对齐，打印锚点）
 //   prtool find <文献库目录> <要找的话>           （⌘K 的全文查找，只读）
 //   prtool paragraphs <论文目录>               （段落地图：原文 / 译文 PDF 里每一段覆盖的文字）
+//   prtool macros <论文目录>                   （打开双语对照时会从源码补上哪些自定义命令）
+//   prtool titles <文献库目录>                  （重新取中文标题，只列出和现在不一样的，不写回）
 //   prtool refs <pdf>                         （引用链接 → 参考文献条目）
 //   prtool venue <arXiv 编号…> [--openreview]    （查出处：备注 / 期刊引用 + OpenAlex、Crossref，只用公开编号）
 //   prtool update [--current 1.1.0] [--download]   （查 GitHub 上的最新版本；--download 下载并检查，不安装）
@@ -75,7 +77,7 @@ case "segment":
     let project = try LatexProject.detect(root: files.sourceDir)
     let t0 = Date()
     let flat = try project.flatten()
-    let doc = LatexSegmenter().segment(flat, mainName: project.mainName)
+    let doc = try project.segmented()
     print("主文件 \(project.mainName)，hasBbl=\(project.hasBbl)，展开后 \(flat.utf8.count) 字节，耗时 \(String(format: "%.3f", Date().timeIntervalSince(t0)))s")
     let chars = doc.units.reduce(0) { $0 + $1.source.count }
     print("单元 \(doc.units.count) 个，总字符 \(chars)，占位符 \(doc.placeholders.count) 个")
@@ -98,6 +100,18 @@ case "segment":
         }
     }
     try JSONEncoder().encode(doc).write(to: files.segments)
+
+case "similar":
+    // 用几篇公开论文找相似的新论文（只发送 arXiv 编号）
+    guard args.count >= 2 else { fail("用法：prtool similar <arXiv 编号…>") }
+    for it in try await SimilarPapers.find(ids: Array(args.dropFirst()), since: Date().addingTimeInterval(-30 * 86400)) {
+        print("\(it.date.map { RadarSources.day($0) } ?? "?") \(it.arxivId ?? "") \(it.title)")
+    }
+
+case "missed":
+    // 只读：旧版本漏掉没翻、现在认得出来的段落数
+    guard args.count >= 2 else { fail("用法：prtool missed <论文目录…>") }
+    for d in args.dropFirst() { print("\(URL(fileURLWithPath: d).lastPathComponent)：\(TranslationPipeline.missedUnits(PaperFiles(dir: URL(fileURLWithPath: d)))) 段") }
 
 case "build", "translate":
     guard args.count >= 2 else { fail("用法：prtool \(cmd) <dir>") }
@@ -519,6 +533,38 @@ case "scout":
     for it in r.items { print("- \(it.title)\n    \(it.url)  \(Prompts.dateText(it.date))  \(it.source)\n    \(it.tldr ?? "")｜\(it.reason ?? "")") }
     print("共 \(r.items.count) 条，去掉核对不上的 \(r.dropped) 条，用时 \(Int(Date().timeIntervalSince(t0))) 秒")
     await CodexService.shared.shutdown()
+
+case "titles":
+    guard args.count >= 2 else { fail("用法：prtool titles <文献库目录>") }
+    let titleStore = LibraryStore(root: URL(fileURLWithPath: args[1]))
+    for p in titleStore.loadLibrary().papers.sorted(by: { $0.id < $1.id }) {
+        let old = p.titleZh ?? ""
+        guard p.translation.status == .done, p.hasSource else { continue }
+        guard let new = LatexTitle.rebuild(from: titleStore.files(for: p.id).segments, original: p.title) else { print("\(p.id)（译文里没有标题）\n   原 \(old)"); continue }
+        guard new != old else { continue }
+        print("\(p.id)\(old.isEmpty || LatexTitle.looksBroken(old, original: p.title) ? "（会自动修）" : "")\n   原 \(old)\n   新 \(new)")
+    }
+
+case "abstracts":
+    // 只读：重新取一次中文摘要，和存着的不一样的列出来
+    guard args.count >= 2 else { fail("用法：prtool abstracts <文献库目录>") }
+    let absStore = LibraryStore(root: URL(fileURLWithPath: args[1]))
+    for p in absStore.loadLibrary().papers.sorted(by: { $0.id < $1.id }) where p.translation.status == .done && p.hasSource {
+        guard let new = TranslationPipeline.storedAbstract(absStore.files(for: p.id)) else { print("\(p.id)（译文里没有摘要）\(p.abstractZh == nil ? "" : "  存着的保留")"); continue }
+        if new != p.abstractZh { print("\(p.id)\n   原 \(p.abstractZh ?? "")\n   新 \(new)") }
+    }
+
+case "macros":
+    // prtool macros <论文目录>：打开双语对照时会从源码补上哪些自定义命令
+    guard args.count >= 2 else { fail("用法：prtool macros <论文目录>") }
+    let macroDir = URL(fileURLWithPath: args[1])
+    guard let macroData = try? Data(contentsOf: PaperFiles(dir: macroDir).bilingual), let had = try? JSONDecoder().decode(BilingualExporter.Payload.self, from: macroData) else { fail("没有双语对照") }
+    let macroBegan = Date()
+    let macroNew = BilingualExporter.localized(macroData, paperDir: macroDir)
+    print("用时 \(Int(Date().timeIntervalSince(macroBegan) * 1000)) ms")
+    if let now = try? JSONDecoder().decode(BilingualExporter.Payload.self, from: macroNew) {
+        for (k, v) in now.macros.sorted(by: { $0.key < $1.key }) where had.macros[k] == nil { print("  \(k) = \(v.prefix(80).replacingOccurrences(of: "\n", with: " "))") }
+    }
 
 case "cluster":
     guard args.count >= 2 else { fail("用法：prtool cluster <文献库目录>") }

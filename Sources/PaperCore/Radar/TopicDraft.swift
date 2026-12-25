@@ -117,6 +117,7 @@ public enum TopicDraft {
             t.id = cur.id
             t.codexSearch = cur.codexSearch
             t.folderId = cur.folderId
+            t.link = cur.link
             // 自定义查询是高级用法：原来没有就不让模型凭空加一条，原来有的才允许跟着改
             let q = cur.arxivQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             t.arxivQuery = q.isEmpty ? "" : String(((o["arxivQuery"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }?.prefix(900) ?? Substring(q))

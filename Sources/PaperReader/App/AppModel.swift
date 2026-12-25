@@ -177,6 +177,8 @@ struct Toast: Identifiable, Equatable {
     var detail: String? = nil
     var actionLabel: String? = nil
     var action: (() -> Void)? = nil
+    /// 第二个按钮
+    var second: (label: String, run: () -> Void)? = nil
     var deadline = Date()
     /// 正在看详情时不自动消失
     var pinned = false
@@ -281,6 +283,9 @@ final class AppModel {
     var rateLimit: CodexRateLimit?
     var toolchain = TeXToolchain()
     var toasts: [Toast] = []
+    /// 正在把旧的中文 PDF 全部重排：做完几篇 / 一共几篇
+    private(set) var retypesetting: (done: Int, total: Int)?
+    @ObservationIgnored private var retypesetTask: Task<Void, Never>?
     /// 鼠标停在提示上时暂停计时
     @ObservationIgnored private var toastHovered = false
     @ObservationIgnored private var toastTicker: Task<Void, Never>?
@@ -557,17 +562,36 @@ final class AppModel {
 
     // MARK: 文献库
 
-    /// 以前的版本会把标题里的图片路径、尺寸、网址当成文字留在中文标题里，重新从译文取一次
+    /// 以前的版本会把标题里的图片路径、尺寸、网址当成文字留在中文标题里，自定义命令写的名字又会丢掉：重新从译文取一次
     private func repairTitles() {
-        let broken = papers.filter { $0.titleZh.map(LatexTitle.looksBroken) == true }.map { (id: $0.id, title: $0.title, segments: files($0.id).segments) }
+        // 标题写在正文区的（\twocolumn[\icmltitle{…}]），译文里有，以前没有取出来
+        let broken = papers.filter { p in
+            guard let t = p.titleZh, !t.isEmpty else { return p.hasSource && p.translation.status == .done }
+            return LatexTitle.looksBroken(t, original: p.title)
+        }.map { (id: $0.id, title: $0.title, segments: files($0.id).segments) }
         guard !broken.isEmpty else { return }
         let store = self.store
         Task {
             let fixed = await Task.detached(priority: .utility) {
-                broken.compactMap { b in LatexTitle.rebuild(from: b.segments, original: b.title).map { (b.id, $0) } }
+                broken.compactMap { b in LatexTitle.rebuild(from: b.segments, original: b.title).flatMap { LatexTitle.looksBroken($0, original: b.title) || !TopicMatcher.containsCJK($0) ? nil : (b.id, $0) } }
             }.value
             guard store === self.store else { return }
-            for (id, t) in fixed where !LatexTitle.looksBroken(t) { update(id) { $0.titleZh = t } }
+            for (id, t) in fixed { update(id) { $0.titleZh = t } }
+        }
+    }
+
+    /// 以前的中文摘要里，论文自己起的名字会丢掉（“我们提出 ，一种……”）：每个文献库重新从译文取一次
+    private func repairAbstracts() {
+        let key = "abstracts.repaired", root = store.root.path, store = self.store
+        guard !papers.isEmpty, UserDefaults.standard.string(forKey: key) != root else { return }
+        let list = papers.filter { $0.hasSource && $0.translation.status == .done }.map { (id: $0.id, old: $0.abstractZh, files: files($0.id)) }
+        Task {
+            let fixed = await Task.detached(priority: .utility) {
+                list.compactMap { p in TranslationPipeline.storedAbstract(p.files).flatMap { $0 == p.old ? nil : (p.id, $0) } }
+            }.value
+            guard store === self.store else { return }
+            for (id, a) in fixed { update(id) { $0.abstractZh = a } }
+            UserDefaults.standard.set(root, forKey: key)
         }
     }
 
@@ -592,8 +616,10 @@ final class AppModel {
         }
         offerUnfinishedDownloads()
         repairTitles()
+        repairAbstracts()
         updateVenues()
         offerFiling()
+        offerRetypeset()
         if !result.recovered.isEmpty {
             toast("\(result.recovered.count) 篇论文的信息文件已损坏，已从备份恢复")
         }
@@ -827,6 +853,7 @@ final class AppModel {
         index.collections[i] = new
         if c.parentId != oldParent { index.moveFolder(c.id, into: c.parentId) }
         store.saveIndex(index)
+        radar.syncFolders()
     }
 
     func moveFolder(_ id: String, into parent: String?, before: String? = nil) {
@@ -980,9 +1007,10 @@ final class AppModel {
 
     // MARK: 提示
 
-    func toast(_ message: String, error: Bool = false, symbol: String? = nil, detail: String? = nil, actionLabel: String? = nil, action: (() -> Void)? = nil) {
+    func toast(_ message: String, error: Bool = false, symbol: String? = nil, detail: String? = nil, actionLabel: String? = nil, second: (label: String, run: () -> Void)? = nil,
+               action: (() -> Void)? = nil) {
         let seconds: TimeInterval = actionLabel != nil ? 9 : (error ? 10 : detail != nil ? 8 : 3)
-        let t = Toast(message: message, isError: error, symbol: symbol, detail: detail, actionLabel: actionLabel, action: action,
+        let t = Toast(message: message, isError: error, symbol: symbol, detail: detail, actionLabel: actionLabel, action: action, second: second,
                       deadline: Date().addingTimeInterval(seconds))
         withAnimation(.snappy) {
             toasts.append(t)
@@ -1629,6 +1657,8 @@ final class AppModel {
         let style = settings.translationStyle
         let model = cfg.model, effort = cfg.effort
         let hasSource = p.hasSource
+        // 已经译好、这次只是补几段的：没补成也还是译好的，不能变成“翻译失败”
+        let prior = !fresh && p.translation.status == .done ? p.translation : nil
         update(pid) { q in
             q.translation.status = .running
             q.translation.error = nil
@@ -1658,10 +1688,11 @@ final class AppModel {
                     q.translation.failedUnits = outcome.failed
                     q.translation.revertedUnits = outcome.reverted
                     q.translation.hasPDF = outcome.pdf != nil
+                    if outcome.pdf != nil { q.translation.typeset = LatexInjector.version }
                     q.translation.hasBilingual = true
                     q.translation.updatedAt = Date()
                     q.translation.error = outcome.message
-                    if let t = outcome.titleTex.map({ LatexTitle.translated($0, original: q.title) }) ?? outcome.titleZh, !t.isEmpty { q.titleZh = t }
+                    if let t = outcome.titleTex.map({ LatexTitle.translated($0, original: q.title, source: outcome.titleSource) }) ?? outcome.titleZh, !t.isEmpty { q.titleZh = t }
                     if let a = outcome.abstractZh, !a.isEmpty { q.abstractZh = a }
                 }
                 NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
@@ -1683,6 +1714,7 @@ final class AppModel {
                 let requeue = cancelled && self.requeueOnCancel.remove(pid) != nil
                 if requeue { self.translationQueue.insert(QueuedTranslation(paperId: pid, fresh: false), at: 0) }
                 self.update(pid) { q in
+                    if let prior { q.translation = prior; return }
                     q.translation.status = cancelled ? .cancelled : .failed
                     q.translation.error = requeue ? "队列已暂停（已翻译的段落会保留）" : (cancelled ? "已取消（已翻译的段落会保留，下次继续）" : error.localizedDescription)
                     q.translation.stage = requeue ? "已暂停" : (cancelled ? "已取消" : "失败")
@@ -1695,6 +1727,65 @@ final class AppModel {
     func recompile(_ pid: String) {
         guard let p = paper(pid) else { return }
         guard p.hasSource else { retypeset(p); return }
+        guard codexState.isReady, !isRunning(pid, .translate) else { recompileOnly(pid); return }
+        // 旧版本漏掉没翻的段落（例如写在导言区的摘要）顺便补上，其余译文照旧
+        let files = files(pid)
+        Task { [weak self] in
+            let missed = await Task.detached { TranslationPipeline.missedUnits(files) }.value
+            guard let self else { return }
+            if missed > 0 { self.translate(pid) } else { self.recompileOnly(pid) }
+        }
+    }
+
+    /// 还在用旧规则排的中文 PDF（字体、代码框、环绕的图等后来改进过）
+    var outdatedPDFs: [String] {
+        papers.filter {
+            $0.hasSource && $0.translation.status == .done && $0.translation.hasPDF && ($0.translation.typeset ?? 0) < LatexInjector.version
+                && FileManager.default.fileExists(atPath: files($0.id).sourceDir.path)
+        }.map(\.id)
+    }
+
+    /// 一篇接一篇全部重新排版。译文不变，只补翻旧版本漏掉的段落；没排成的保留原来的 PDF
+    func retypesetAll() {
+        let ids = outdatedPDFs
+        guard retypesetting == nil, !ids.isEmpty else { return }
+        retypesetting = (0, ids.count)
+        retypesetTask = Task { [weak self] in
+            for (i, id) in ids.enumerated() {
+                guard let self, !Task.isCancelled else { break }
+                retypesetting = (i, ids.count)
+                guard !isRunning(id, .translate), !translationQueue.contains(where: { $0.paperId == id }) else { continue }
+                // 队列暂停时不补翻，只重排
+                let files = files(id), ready = codexState.isReady && !queuePaused
+                let missed = ready ? await Task.detached { TranslationPipeline.missedUnits(files) }.value : 0
+                guard !Task.isCancelled else { break }
+                if missed > 0 { translate(id) } else { recompileOnly(id, quiet: true) }
+                while !Task.isCancelled, isRunning(id, .translate) || (!queuePaused && translationQueue.contains(where: { $0.paperId == id })) { try? await Task.sleep(for: .milliseconds(400)) }
+            }
+            guard let self else { return }
+            let left = ids.filter { (self.paper($0)?.translation.typeset ?? 0) < LatexInjector.version }.count
+            retypesetting = nil
+            retypesetTask = nil
+            toast("重新排版了 \(ids.count - left) 篇中文 PDF" + (left > 0 ? "，还有 \(left) 篇没有重排，仍是原来的 PDF" : ""))
+        }
+    }
+
+    func stopRetypesetting() {
+        retypesetTask?.cancel()
+    }
+
+    /// 排版规则改进后第一次打开时，问一次要不要把旧的重排
+    private func offerRetypeset() {
+        let key = "typeset.offered"
+        guard UserDefaults.standard.integer(forKey: key) < LatexInjector.version else { return }
+        UserDefaults.standard.set(LatexInjector.version, forKey: key)
+        let n = outdatedPDFs.count
+        guard n > 0 else { return }
+        toast("中文排版改进了，有 \(n) 篇论文的中文 PDF 还是旧的", symbol: "doc.richtext", actionLabel: "全部重排") { [weak self] in self?.retypesetAll() }
+    }
+
+    private func recompileOnly(_ pid: String, quiet: Bool = false) {
+        guard let p = paper(pid) else { return }
         let files = files(pid)
         let ctx = paperContext(p)
         let cfg = pipelineConfig(fresh: false)
@@ -1705,14 +1796,22 @@ final class AppModel {
             }
             let outcome = try await pipeline.rebuildOnly()
             self.update(pid) { q in
-                q.translation.hasPDF = outcome.pdf != nil
+                // 没排成时原来的 PDF 还在，照样能看
+                q.translation.hasPDF = outcome.pdf != nil || FileManager.default.fileExists(atPath: files.translatedPDF.path)
                 q.translation.revertedUnits = outcome.reverted
-                q.translation.engine = outcome.engine?.rawValue
+                if outcome.pdf != nil {
+                    q.translation.engine = outcome.engine?.rawValue
+                    q.translation.typeset = LatexInjector.version
+                    q.translation.status = .done
+                    q.translation.error = nil
+                }
+                if let a = outcome.abstractZh, !a.isEmpty { q.abstractZh = a }
                 q.translation.updatedAt = Date()
-                if outcome.pdf != nil { q.translation.status = .done; q.translation.error = nil }
             }
             NotificationCenter.default.post(name: .paperFilesChanged, object: pid)
-            self.toast(outcome.pdf != nil ? "重新编译完成" : "编译失败，请查看编译日志", error: outcome.pdf == nil)
+            if !quiet || outcome.pdf == nil {
+                self.toast(outcome.pdf != nil ? "重新编译完成" : "「\(SyncCoordinator.short(self.paper(pid)?.displayTitle ?? "", 24))」编译失败，请查看编译日志", error: outcome.pdf == nil)
+            }
         }
     }
 
@@ -1760,6 +1859,7 @@ final class AppModel {
             }
             self.update(pid) { q in
                 q.translation.hasPDF = true
+                q.translation.typeset = LatexInjector.version
                 q.translation.status = .done
                 q.translation.error = nil
                 q.translation.revertedUnits = 0

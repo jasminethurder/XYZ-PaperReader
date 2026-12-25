@@ -49,6 +49,7 @@ final class RadarModel {
         store = s
         topics = s.loadTopics()
         states = Dictionary(topics.map { ($0.id, s.loadState($0.id)) }, uniquingKeysWith: { a, _ in a })
+        syncFolders()
         Task.detached(priority: .background) { RadarSources.pruneCache(s.cacheDir) }
     }
 
@@ -62,6 +63,80 @@ final class RadarModel {
         body(&st)
         states[id] = st
         store?.saveState(st, for: id)
+    }
+
+    // MARK: 和文件夹同步
+
+    /// 方向对应的文件夹（已经删掉的不算）
+    func folder(of t: ResearchTopic) -> PaperCollection? { t.folderId.flatMap { f in app?.index.collections.first { $0.id == f } } }
+
+    /// 方向跟着走的文件夹；只是对应、没有同步的返回 nil
+    func followed(_ t: ResearchTopic) -> PaperCollection? { t.link == nil ? nil : folder(of: t) }
+
+    func tracking(_ folder: String) -> ResearchTopic? {
+        let list = topics.filter { $0.folderId == folder }
+        return list.first { $0.link != nil } ?? list.first
+    }
+
+    /// 追踪一个文件夹：直接建好、马上开始找。关键词由 Codex 从文件夹里的论文归纳，不用自己填
+    func track(_ folder: String) {
+        guard let app else { return }
+        if let t = tracking(folder) { app.sidebar = .topic(t.id); return }
+        guard let c = app.index.collections.first(where: { $0.id == folder }) else { return }
+        let t = FolderTracking.topic(folder: c)
+        topics.append(t)
+        states[t.id] = TopicState()
+        saveTopics()
+        selectedItem = nil
+        tab = .picks
+        app.sidebar = .topic(t.id)
+        refresh(t.id)
+    }
+
+    /// 让已有的方向跟着一个文件夹走（可撤销）。用户写的关注点、关键词都留着
+    func follow(_ id: String, folder: String) {
+        guard let app, let i = topics.firstIndex(where: { $0.id == id }), let c = app.index.collections.first(where: { $0.id == folder }) else { return }
+        let old = topics[i]
+        topics[i].folderId = folder
+        topics[i].link = FolderLink()
+        topics[i].name = c.name
+        saveTopics()
+        app.toast("「\(old.name)」现在和文件夹「\(c.name)」同步，下次搜索时按里面的论文来找", symbol: "folder.badge.gearshape", actionLabel: "撤销") { [weak self] in
+            guard let self, let k = topics.firstIndex(where: { $0.id == id }) else { return }
+            topics[k] = old
+            saveTopics()
+        }
+    }
+
+    /// 不再同步，方向的内容保持现在的样子
+    func unfollow(_ id: String) {
+        guard let i = topics.firstIndex(where: { $0.id == id }) else { return }
+        topics[i].link = nil
+        saveTopics()
+    }
+
+    /// 文件夹改了名（在这里改的，或者从别的 Mac 同步来的），跟着它的方向也改
+    func syncFolders() {
+        var changed = false
+        for i in topics.indices { if let c = followed(topics[i]), topics[i].name != c.name { topics[i].name = c.name; changed = true } }
+        if changed { saveTopics() }
+    }
+
+    /// 让 Codex 读一遍文件夹里的论文，归纳出关注点、关键词和来源，并进方向里。只给公开论文：本地导入的可能还没发表
+    private func learn(_ id: String, folder c: PaperCollection, members: [Paper], model: String?) async throws {
+        let shown = members.filter { $0.origin != .local }.sorted { $0.addedAt > $1.addedAt }.map { FolderTracking.Example(title: $0.title, abstract: $0.abstract) }
+        var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.topicDraftBase, lean: true, webSearch: false)
+        opts.reasoningSummary = "none"
+        let request = Prompts.folderTopicRequest(name: c.name, about: c.about ?? "", papers: shown, existing: topics.filter { $0.id != id }.map(\.name))
+        let r = try await CodexService.shared.complete(request, options: opts, effort: "low", outputSchema: Prompts.topicDraftSchema, timeout: 240, idleTimeout: 120)
+        try Task.checkCancellation()
+        guard var draft = TopicDraft.parse(r.text, description: c.name) else { throw PipelineError.aborted("Codex 的回答整理不出关键词") }
+        draft.sources = await TopicDraft.verify(draft.sources).kept
+        try Task.checkCancellation()
+        // 等的这段时间里用户可能改过这个方向：以现在的为准
+        guard let i = topics.firstIndex(where: { $0.id == id }) else { return }
+        topics[i] = FolderTracking.absorb(draft, into: topics[i], papers: members.map(\.id), about: c.about ?? "")
+        saveTopics()
     }
 
     // MARK: 方向的增删改
@@ -192,7 +267,22 @@ final class RadarModel {
     }
 
     func save(_ t: ResearchTopic) {
+        var t = t
         if let i = topics.firstIndex(where: { $0.id == t.id }) {
+            t = FolderTracking.noteEdits(from: topics[i], to: t)
+            if let c = followed(t) {
+                // 同步的方向和文件夹是同一个领域：刚开始同步时名称听文件夹的，之后在这里改名，文件夹也跟着改
+                if topics[i].link == nil || topics[i].folderId != t.folderId || t.name.isEmpty { t.name = c.name }
+                topics[i] = t
+                saveTopics()
+                if t.name != c.name {
+                    var renamed = c
+                    renamed.name = t.name
+                    app?.updateCollection(renamed)
+                    app?.toast("文件夹「\(c.name)」也改名为「\(t.name)」", symbol: "folder")
+                }
+                return
+            }
             // 从这个方向加入文献库的论文带着和方向同名的标签。方向改名时标签跟着改，不然这些论文就不算这个方向的了
             let old = topics[i].name
             if old != t.name, !t.name.isEmpty, let app {
@@ -209,6 +299,7 @@ final class RadarModel {
             app?.sidebar = .topic(t.id)
         }
         saveTopics()
+        syncFolders()
     }
 
     func delete(_ id: String) {
@@ -241,8 +332,10 @@ final class RadarModel {
     /// 文献库中属于这个方向的论文：打了同名标签，或标题 / 摘要命中关键词
     func libraryPapers(_ t: ResearchTopic) -> [Paper] {
         guard let app else { return [] }
-        let matcher = TopicMatcher(t)
         let scope = t.folderId.map { app.index.folderScope($0) } ?? []
+        // 同步的方向：文件夹里有什么就是什么
+        if followed(t) != nil { return app.papers.filter { !scope.isDisjoint(with: $0.collections) } }
+        let matcher = TopicMatcher(t)
         return app.papers.filter { p in
             if p.tags.contains(t.name) || !scope.isDisjoint(with: p.collections) { return true }
             guard !matcher.isEmpty else { return false }
@@ -265,8 +358,9 @@ final class RadarModel {
     }
 
     /// 给 AI 看的文献库论文：收藏、高分、读过的排前面
-    func promptPapers(_ papers: [Paper]) -> [RadarLibraryPaper] {
-        papers.sorted { a, b in
+    /// - online: 这次请求会联网搜索。本地导入的论文可能还没发表，不带上
+    func promptPapers(_ papers: [Paper], online: Bool = false) -> [RadarLibraryPaper] {
+        papers.filter { !online || $0.origin != .local }.sorted { a, b in
             func weight(_ p: Paper) -> Int { (p.starred ? 4 : 0) + p.rating + (p.status == .finished ? 2 : p.status == .reading ? 1 : 0) }
             return weight(a) != weight(b) ? weight(a) > weight(b) : a.addedAt > b.addedAt
         }.map {
@@ -284,29 +378,53 @@ final class RadarModel {
         let ai = useAI && app.codexState.isReady
         let papers = libraryPapers(t)
         let library = libraryContext(papers)
-        let forPrompt = promptPapers(papers)
         let prior = state(id)
+        let folder = followed(t), about = folder?.about ?? ""
         let model = app.settings.summaryModel.isEmpty ? nil : app.settings.summaryModel
         let effort = app.settings.summaryEffort
         running[id] = "正在搜索…"
         // 联网搜索时只带公开论文的标题
         let examples = papers.filter { $0.origin != .local }.sorted { $0.addedAt > $1.addedAt }.map(\.displayTitle)
+        // 找相似论文只用公开论文的 arXiv 编号；最近标过不感兴趣的当反例
+        let liked = folder != nil && t.link?.similar == true ? papers.filter { $0.origin == .arxiv }.sorted { $0.addedAt > $1.addedAt }.compactMap(\.arxivId) : []
+        let disliked = prior.items.filter { $0.status == .dismissed }.compactMap(\.arxivId).suffix(10).map { $0 }
+        let handled = Set(prior.dismissed + prior.items.filter { $0.status != .new }.map(\.id))
         tasks[id] = Task { [weak self] in
-            // 按关键词找和让 Codex 自己去找同时进行
+            // 按关键词找、让 Codex 自己去找、按相似程度找，同时进行
+            async let similar: Result<[RadarItem], Error>? = {
+                guard !liked.isEmpty else { return nil }
+                do { return .success(try await SimilarPapers.find(ids: liked, unlike: disliked, since: Date().addingTimeInterval(-Double(t.days) * 86400))) } catch { return .failure(error) }
+            }()
             async let scouting: Result<PaperScout.Report, Error>? = {
                 guard ai, t.codexSearch else { return nil }
                 do {
-                    return .success(try await PaperScout.search("方向：\(t.name)\n\(t.focus)", examples: examples, days: t.days, limit: 12, exclude: Set(prior.dismissed), model: model, effort: effort) { stage in
+                    return .success(try await PaperScout.search("方向：\(t.name)\n\(t.focus)", about: about, examples: examples, days: t.days, limit: folder == nil ? 12 : 16, exclude: Set(prior.dismissed), model: model, effort: effort) { stage in
                         Task { @MainActor in if self?.running[id] != nil { self?.running[id] = stage } }
                     })
                 } catch { return .failure(error) }
             }()
+            // 文件夹是新的，或者里面的论文变了不少：先重新归纳关键词，再按关键词找
+            var warnings: [String] = []
+            if ai, let folder, FolderTracking.needsLearning(t, papers: papers.map(\.id), about: about) {
+                self?.running[id] = "Codex 正在读文件夹里的 \(papers.count) 篇论文…"
+                do { try await self?.learn(id, folder: folder, members: papers, model: model) } catch {
+                    if !(error is CancellationError) { warnings.append("没能从文件夹里的论文归纳关键词：\(error.localizedDescription)") }
+                }
+            }
+            guard !Task.isCancelled, let t = self?.topic(id) else { self?.running[id] = nil; return }
             var harvest = await RadarEngine.collect(topic: t, state: prior, library: library, cacheDir: store.cacheDir) { stage in
                 Task { @MainActor in if self?.running[id] != nil { self?.running[id] = stage } }
             }
-            let scouted = await scouting
+            let scouted = await scouting, alike = await similar
             guard let self, !Task.isCancelled else { self?.running[id] = nil; return }
-            var warnings = harvest.warnings
+            warnings += harvest.warnings
+            switch alike {
+            case .success(let items):
+                harvest.candidates = PaperScout.merge(items, into: harvest.candidates, topic: t, library: library, exclude: handled, label: SimilarPapers.label)
+                harvest.stats.append("相似论文 \(items.count)")
+            case .failure(let e): warnings.append("没能找相似论文：\(e.localizedDescription)")
+            case nil: break
+            }
             switch scouted {
             case .success(let r):
                 harvest.candidates = PaperScout.merge(r.items, into: harvest.candidates, topic: t, library: library, exclude: Set(prior.dismissed))
@@ -318,12 +436,13 @@ final class RadarModel {
             var overview: String?
             var usedAI = false
             if ai && (!harvest.candidates.isEmpty || t.webSearch) {
-                let cands = RadarEngine.curationCandidates(harvest.candidates)
+                let cands = RadarEngine.curationCandidates(harvest.candidates, limit: folder == nil ? 45 : 60)
+                let forPrompt = self.promptPapers(papers, online: t.webSearch || folder != nil)
                 self.running[id] = t.webSearch ? "Codex 正在挑选并联网补充（\(cands.count) 条候选）…" : "Codex 正在挑选（\(cands.count) 条候选）…"
                 do {
                     var opts = CodexThreadOptions(model: model, baseInstructions: Prompts.radarBase, lean: true, webSearch: t.webSearch)
                     opts.reasoningSummary = "none"
-                    let r = try await CodexService.shared.complete(Prompts.radarCuration(topic: t, candidates: cands, library: forPrompt),
+                    let r = try await CodexService.shared.complete(Prompts.radarCuration(topic: t, candidates: cands, library: forPrompt, scope: about),
                                                                    options: opts, effort: effort, outputSchema: Prompts.radarSchema,
                                                                    timeout: 900, idleTimeout: 240)
                     guard let c = Prompts.parseRadar(r.text) else { throw PipelineError.aborted("Codex 返回的内容无法解析") }
@@ -390,7 +509,7 @@ final class RadarModel {
             app.toast("Codex 未就绪：请先安装并登录 Codex CLI（设置 → Codex）", error: true)
             return
         }
-        let papers = promptPapers(libraryPapers(t))
+        let papers = promptPapers(libraryPapers(t), online: t.webSearch)
         let recent = state(id).items.filter { $0.status != .dismissed }
         let model = app.settings.summaryModel.isEmpty ? nil : app.settings.summaryModel
         let effort = app.settings.summaryEffort
@@ -477,9 +596,11 @@ final class RadarModel {
                 app.translateAfterImport.insert(pid)
             }
         }
-        app.addTag(t.name, to: [pid])
+        // 同步的方向以文件夹为准，不用再打标签
+        if followed(t) == nil { app.addTag(t.name, to: [pid]) }
         updateItem(itemId, in: topicId) { $0.status = .added; $0.paperId = pid; $0.seen = true }
-        app.toast(translate ? "已加入文献库，下载完成后开始翻译" : "已加入文献库", actionLabel: "打开") { [weak app] in
+        let place = followed(t).map { "已加入「\($0.name)」" } ?? "已加入文献库"
+        app.toast(translate ? place + "，下载完成后开始翻译" : place, actionLabel: "打开") { [weak app] in
             app?.sidebar = .all
             app?.selection = [pid]
         }

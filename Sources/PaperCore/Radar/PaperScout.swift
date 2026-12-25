@@ -174,7 +174,7 @@ public enum PaperScout {
 
     /// 并进领域追踪的候选：同一篇已经有了就只补上说明，太旧的、用户不感兴趣的、库里已有的不要
     public static func merge(_ found: [RadarItem], into candidates: [RadarItem], topic: ResearchTopic, library: RadarLibraryContext,
-                             exclude: Set<String>, now: Date = Date()) -> [RadarItem] {
+                             exclude: Set<String>, label: String = "Codex 联网搜索", now: Date = Date()) -> [RadarItem] {
         var out = candidates
         let matcher = TopicMatcher(topic)
         let since = now.addingTimeInterval(-Double(topic.days + 3) * 86400)
@@ -182,14 +182,14 @@ public enum PaperScout {
             if let i = out.firstIndex(where: { $0.id == it.id }) {
                 if out[i].tldr == nil { out[i].tldr = it.tldr }
                 out[i].score += 4
-                if !out[i].matched.contains("Codex 联网搜索") { out[i].matched.append("Codex 联网搜索") }
+                if !out[i].matched.contains(label) { out[i].matched.append(label) }
                 continue
             }
             if exclude.contains(it.id) || matcher.excluded(it.title + " ; " + it.summary) { continue }
             if let a = it.arxivId, library.arxivIds.contains(a) { continue }
             if let u = WebURL.normalize(it.url)?.absoluteString, library.urls.contains(u) { continue }
             if let d = it.date, d < since { continue }
-            it.matched = ["Codex 联网搜索"]
+            it.matched = [label]
             out.append(it)
         }
         return out.sorted { $0.score > $1.score }

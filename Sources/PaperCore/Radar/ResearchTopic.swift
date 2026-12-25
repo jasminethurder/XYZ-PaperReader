@@ -32,6 +32,8 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
     public var codexSearch: Bool
     /// 对应的文献库文件夹：从这个方向加入的论文直接放进去，文件夹里的论文都算这个方向的
     public var folderId: String?
+    /// 跟着文件夹走：名称、标准、关键词都来自那个文件夹（nil = 只是对应，内容由用户自己定）
+    public var link: FolderLink?
 
     public init(id: String = "topic-" + UUID().uuidString.prefix(8).lowercased(), name: String, icon: String = "scope",
                 focus: String = "", keywords: [String] = [], excludes: [String] = [], useArxiv: Bool = true,
@@ -57,7 +59,7 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, icon, focus, keywords, excludes, useArxiv, arxivCategories, arxivQuery, useHFDaily, sources, days, picks, webSearch, codexSearch, folderId
+        case id, name, icon, focus, keywords, excludes, useArxiv, arxivCategories, arxivQuery, useHFDaily, sources, days, picks, webSearch, codexSearch, folderId, link
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +80,7 @@ public struct ResearchTopic: Codable, Identifiable, Hashable, Sendable {
         webSearch = (try? c.decode(Bool.self, forKey: .webSearch)) ?? false
         codexSearch = (try? c.decode(Bool.self, forKey: .codexSearch)) ?? true
         folderId = try? c.decode(String.self, forKey: .folderId)
+        link = try? c.decode(FolderLink.self, forKey: .link)
     }
 
     /// arXiv 查询语句：自定义查询优先，否则 (关键词 OR …) AND (分类 OR …)

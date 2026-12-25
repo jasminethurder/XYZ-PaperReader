@@ -177,3 +177,79 @@ struct TopicDraftTests {
         #expect(required.contains("arxivQuery") && required.contains("picks") && required.count == 13)
     }
 }
+
+@Suite("方向和文件夹同步")
+struct FolderTrackingTests {
+    private func folder(_ about: String? = "收：训练开源 RUA。不收：只调用闭源模型的框架") -> PaperCollection { PaperCollection(id: "f1", name: "开源智能体训练", about: about) }
+
+    @Test("新建时跟着文件夹；第一次搜索前要学一遍，学过以后不用每次都学")
+    func learning() {
+        var t = FolderTracking.topic(folder: folder())
+        #expect(t.folderId == "f1" && t.name == "开源智能体训练" && t.link != nil)
+        #expect(FolderTracking.needsLearning(t, papers: ["a", "b"], about: folder().about!))
+        var d = ResearchTopic(name: "x", icon: "brain", focus: "关注训练", keywords: ["robot-use agent", "RUA"], arxivCategories: ["cs.RO"], days: 14)
+        d.webSearch = true
+        t = FolderTracking.absorb(d, into: t, papers: ["a", "b"], about: folder().about!)
+        #expect(t.keywords == ["robot-use agent", "RUA"] && t.focus == "关注训练" && t.icon == "brain" && t.days == 30 && t.webSearch)
+        #expect(t.name == "开源智能体训练" && t.folderId == "f1")
+        #expect(!FolderTracking.needsLearning(t, papers: ["a", "b", "c"], about: folder().about!))
+        #expect(FolderTracking.needsLearning(t, papers: ["a", "b", "c", "d", "e"], about: folder().about!))
+        #expect(FolderTracking.needsLearning(t, papers: ["a", "b"], about: "改了定义"))
+        #expect(!FolderTracking.needsLearning(ResearchTopic(name: "没有同步的"), papers: ["a", "b", "c", "d"], about: ""))
+    }
+
+    @Test("再学一次只补充：用户删掉的关键词不加回来，改过的关注点、天数、来源不动")
+    func absorb() {
+        var t = FolderTracking.topic(folder: folder())
+        t = FolderTracking.absorb(ResearchTopic(name: "x", focus: "一", keywords: ["robot-use agent", "embodied AI"]), into: t, papers: ["a"], about: "A")
+        var edited = t
+        edited.keywords = ["robot-use agent"]
+        edited.focus = "我自己写的"
+        edited.days = 7
+        edited = FolderTracking.noteEdits(from: t, to: edited)
+        #expect(edited.link?.rejected == ["embodied AI"])
+        let again = FolderTracking.absorb(ResearchTopic(name: "x", icon: "eye", focus: "二", keywords: ["Embodied-AI", "Robot Use Agent", "reflective fine-tuning"], days: 60), into: edited, papers: ["a", "b"], about: "A")
+        #expect(again.keywords == ["robot-use agent", "reflective fine-tuning"])
+        #expect(again.focus == "我自己写的" && again.days == 7 && again.icon == t.icon)
+        // 又手动加回来的，不再当成删掉的
+        var back = again
+        back.keywords.append("embodied AI")
+        #expect(FolderTracking.noteEdits(from: again, to: back).link?.rejected == [])
+    }
+
+    @Test("旧数据没有同步字段；存取后不丢")
+    func coding() throws {
+        let old = try JSONDecoder().decode(ResearchTopic.self, from: Data(#"{"id":"t","name":"旧的","folderId":"f"}"#.utf8))
+        #expect(old.link == nil && old.folderId == "f")
+        var t = FolderTracking.topic(folder: folder())
+        t.link?.rejected = ["x"]
+        #expect(try JSONDecoder().decode(ResearchTopic.self, from: JSONEncoder().encode(t)) == t)
+        #expect(TopicDraft.parse(#"{"name":"新名","keywords":["a b"]}"#, description: "", revising: t)?.link == t.link)
+    }
+
+    @Test("起草的提示里有文件夹的定义和论文；挑选时按定义判断")
+    func prompts() {
+        let r = Prompts.folderTopicRequest(name: "开源智能体训练", about: "只收训练开源模型的", papers: [.init(title: "AuroRUA", abstract: "We train  open\nmodels")], existing: ["大模型前沿"])
+        #expect(r.contains("只收训练开源模型的") && r.contains("- AuroRUA\n  摘要：We train open models") && r.contains("大模型前沿"))
+        let t = FolderTracking.topic(folder: folder())
+        #expect(Prompts.radarCuration(topic: t, candidates: [], library: [], scope: "只收训练的").contains("【这个领域收什么、不收什么】只收训练的"))
+        #expect(!Prompts.radarCuration(topic: t, candidates: [], library: []).contains("【这个领域收什么"))
+    }
+
+    @Test("相似论文：只要 arXiv 上的，去重，没有日期的按编号估")
+    func similar() {
+        let json = #"""
+        {"recommendedPapers":[
+          {"title":"A","abstract":"x","externalIds":{"ArXiv":"2612.00001"},"publicationDate":"2026-12-02","authors":[{"name":"Ann"}]},
+          {"title":"A again","externalIds":{"ArXiv":"2612.00001"}},
+          {"title":"No arXiv","externalIds":{"DOI":"10.1/x"}},
+          {"title":"B","abstract":null,"externalIds":{"ArXiv":"2611.00002"},"publicationDate":null,"authors":[]}
+        ]}
+        """#
+        let items = SimilarPapers.parse(Data(json.utf8))
+        #expect(items.map(\.arxivId) == ["2612.00001", "2611.00002"])
+        #expect(items[0].authors == ["Ann"] && items[0].score > items[1].score && items[0].matched == [SimilarPapers.label])
+        #expect(items[1].date.map { RadarSources.dayFormatter.string(from: $0) } == "2026-11-30")
+        #expect(SimilarPapers.month(of: "cs/0112017") == nil)
+    }
+}

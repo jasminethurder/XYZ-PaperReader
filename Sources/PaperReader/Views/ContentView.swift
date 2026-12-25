@@ -279,6 +279,13 @@ struct ToastView: View {
                 .controlSize(.small)
                 .help("复制错误信息")
             }
+            if let s = toast.second {
+                Button(s.label) {
+                    s.run()
+                    model.dismissToast(toast.id)
+                }
+                .controlSize(.small)
+            }
             if let label = toast.actionLabel, let action = toast.action {
                 Button(label) {
                     action()

@@ -21,6 +21,8 @@ public enum RadarSources {
         return f
     }()
 
+    public static func day(_ d: Date) -> String { dayFormatter.string(from: d) }
+
     static func get(_ url: URL) async throws -> Data {
         let (data, resp) = try await HTTPClient.shared.data(from: url)
         guard (200..<300).contains(resp.statusCode) else { throw HTTPError.status(resp.statusCode, url) }

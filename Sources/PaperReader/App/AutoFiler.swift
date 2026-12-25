@@ -156,7 +156,8 @@ extension AppModel {
                 let list = out.moves.filter { $0.after.contains(f) }.compactMap { paper($0.paperId)?.displayTitle }
                 return "\(index.folderPath(f))\n\(c.about ?? "")\n" + list.map { "· \($0)" }.joined(separator: "\n")
             }.joined(separator: "\n\n")
-            toast("发现新领域「\(name(d))」\(more)，已归入 \(more.isEmpty ? n : out.moves.count) 篇论文", symbol: "sparkles", detail: detail, actionLabel: "撤销", action: undo)
+            toast("发现新领域「\(name(d))」\(more)，已归入 \(more.isEmpty ? n : out.moves.count) 篇论文", symbol: "sparkles", detail: detail, actionLabel: "撤销",
+                  second: ("追踪", { [weak self] in self?.radar.track(d) }), action: undo)
         } else if out.moves.count == 1, let f = out.moves[0].after.first {
             toast("「\(SyncCoordinator.short(paper(out.moves[0].paperId)?.displayTitle ?? "", 24))」已归入「\(name(f))」", symbol: "folder", actionLabel: "撤销", action: undo)
         } else {
@@ -204,21 +205,6 @@ extension AppModel {
         let ids = unfiledIds
         guard !ids.isEmpty else { return }
         toast("有 \(ids.count) 篇论文还没归类，以后新加的会自动归类", symbol: "wand.and.stars", actionLabel: "现在归类") { [weak self] in self?.filer.run(ids, asked: true) }
-    }
-
-    /// 从一个文件夹开始追踪：已经有对应的方向就打开它，没有就用里面的论文起草一个
-    func trackFolder(_ id: String) {
-        if let t = radar.topics.first(where: { $0.folderId == id }) { sidebar = .topic(t.id); return }
-        guard let c = index.collections.first(where: { $0.id == id }) else { return }
-        radar.newTopic()
-        radar.editing?.name = c.name
-        radar.editing?.focus = c.about ?? ""
-        radar.editing?.folderId = id
-        let scope = index.folderScope(id)
-        // 只写公开论文的标题：本地导入的可能还没发表
-        let titles = papers.filter { !scope.isDisjoint(with: $0.collections) && $0.origin != .local }.prefix(10).map { SyncCoordinator.short($0.displayTitle, 70) }
-        radar.draftText = "我想追踪「\(c.name)」这个领域。" + (c.about.map { $0 + " " } ?? "") + (titles.isEmpty ? "" : "代表论文：" + titles.joined(separator: "；"))
-        if codexState.isReady { radar.startDraft() }
     }
 
     /// 新方向对应的文件夹：没有同名的就建一个，并从库里收入相关的论文

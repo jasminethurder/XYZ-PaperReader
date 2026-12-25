@@ -122,7 +122,20 @@ public final class HTTPClient: @unchecked Sendable {
 
     /// - retryStatus: 遇到 429 / 5xx 是否自动重试
     public func data(from url: URL, retryStatus: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        try await send(URLRequest(url: url), retryStatus: retryStatus)
+    }
+
+    /// 发送一段 JSON（只用于查询，重复发送没有副作用，所以同样会重试）
+    public func post(_ url: URL, json: Data, retryStatus: Bool = true) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = json
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await send(req, retryStatus: retryStatus)
+    }
+
+    private func send(_ request: URLRequest, retryStatus: Bool) async throws -> (Data, HTTPURLResponse) {
+        var req = request
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         var attempt = 0
         while true {

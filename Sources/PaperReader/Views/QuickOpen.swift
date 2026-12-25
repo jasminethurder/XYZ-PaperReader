@@ -310,6 +310,8 @@ final class QuickOpenState {
         if !unfiled.isEmpty { add("organize", "wand.and.stars", "自动归类未归类的论文…", also: "\(unfiled.count) 篇，按标题和摘要建议文件夹") { openMain(); model.organize = OrganizeRequest(paperIds: unfiled) } }
         if model.papers.count >= 6 { add("discover", "sparkles", "发现新领域…", also: "通看全库，把自成一派的论文单独分出来") { openMain(); model.organize = .discover } }
         add("scout", "globe", "让 Codex 找论文…", also: "用一句话说明想找哪一类，联网搜索") { openMain(); model.openScout() }
+        let old = model.outdatedPDFs.count
+        if old > 0, model.retypesetting == nil { add("retypeset", "doc.richtext", "用新的排版重排旧的中文 PDF", also: "\(old) 篇，译文不变") { openMain(); model.retypesetAll() } }
         if model.venueSweep == nil {
             let fresh = model.venueSearchTargets(.unsearched).count
             if fresh > 0 { add("venue-sweep", "checkmark.seal", "检索会议和期刊：还没检索过的 \(fresh) 篇", also: "OpenAlex、Crossref、OpenReview 都查一遍") { openMain(); model.searchVenues(.unsearched) } }
